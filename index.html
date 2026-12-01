@@ -24690,7 +24690,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 28Nov-B")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 01Dec-A")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -31671,7 +31671,7 @@ function TallySyncNotice({
   const h = React.createElement;
   const [d, setD] = useState(null);
   const [open, setOpen] = useState(false);
-  useEffect(() => C("tally_stock").doc(kind === "rm" ? "rmSync" : "fgCompare").onSnapshot(x => setD(x.exists ? x.data() : null), () => {}), [kind]);
+  useEffect(() => C("tally_stock").doc(kind === "rm" ? "rmSync" : "fgSync").onSnapshot(x => setD(x.exists ? x.data() : null), () => {}), [kind]);
   if (!d) return null;
   const when = d.at ? new Date(d.at).toLocaleString("en-IN", {
     day: "2-digit",
@@ -31713,21 +31713,13 @@ function TallySyncNotice({
       color: "#4ade80"
     }
   }, d.changed || 0, " updated"), " · ", d.same || 0, " already matched · ", d.unmatched || 0, " not found in Tally · ", d.unitSkipped || 0, " skipped (unit differs)", (d.unmatched || 0) + (d.unitSkipped || 0) > 0 && toggle("show which"), open && list([...(d.unmatchedNames || []).map(n => "Not found in Tally: " + n), ...(d.unitSkippedNames || []).map(n => "Unit differs: " + n)], "#fbbf24"));
-  const rows = d.rows || [];
   return h("div", {
-    style: {
-      ...box,
-      borderColor: rows.length ? "#92400e" : "#14532d"
-    }
-  }, "🔄 Tally check ", when, ": ", rows.length === 0 ? h("b", {
+    style: box
+  }, "🔄 Tally sync ", when, ": ", h("b", {
     style: {
       color: "#4ade80"
     }
-  }, "all " + (d.matched || 0) + " products match Tally") : h("b", {
-    style: {
-      color: "#fbbf24"
-    }
-  }, "⚠ " + rows.length + " of " + (d.matched || 0) + " products differ from Tally's total"), rows.length > 0 && toggle("show"), " (totals only — cells are not changed)", open && list(rows.map(r => r.name + "  —  Hub " + r.hub + " vs Tally " + r.tally + "  (" + (r.diff > 0 ? "+" : "") + r.diff + ")"), "#fbbf24"));
+  }, d.changed || 0, " products updated"), " · ", d.same || 0, " already matched · ", d.unmatched || 0, " with stock in the Hub but not found in Tally", (d.unmatched || 0) > 0 && toggle("show which"), open && list((d.unmatchedNames || []).map(n => "Not found in Tally: " + n), "#fbbf24"));
 }
 function FGStockTab({
   role,
