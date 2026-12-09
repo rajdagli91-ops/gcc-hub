@@ -24713,7 +24713,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 09Dec-D")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 09Dec-E")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -31450,6 +31450,13 @@ function GrindingTab({
     if (a == null || b == null || a === b) return null;
     return b > a ? b - a : b + 1440 - a; // finishing after midnight is fine
   };
+  // the time boxes follow the phone's 12-hour clock, so show times the same way everywhere
+  const t12 = t => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(t || "");
+    if (!m) return t || "";
+    const hh = parseInt(m[1]);
+    return (hh % 12 || 12) + ":" + m[2] + " " + (hh < 12 ? "AM" : "PM");
+  };
   const sessText = r => (r.sessions && r.sessions.length ? r.sessions : [{
     date: r.date,
     start: r.start,
@@ -31457,7 +31464,7 @@ function GrindingTab({
   }]).map((x, i, arr) => (i === 0 || x.date !== arr[i - 1].date ? new Date(x.date + "T12:00:00").toLocaleDateString("en-IN", {
     day: "2-digit",
     month: "short"
-  }) + " " : "") + x.start + "–" + x.end).join(" + ");
+  }) + " " : "") + t12(x.start) + " – " + t12(x.end)).join(" + ");
   const dur = m => m == null || isNaN(m) ? "—" : Math.floor(m / 60) + "h " + String(Math.round(m % 60)).padStart(2, "0") + "m";
   const fmt = n => Math.round(n * 100) / 100;
   const qtyText = o => Object.keys(o).length ? Object.entries(o).map(([u, v]) => fmt(v) + " " + u).join(" · ") : "—";
