@@ -590,7 +590,8 @@ const ROLE_LABELS = {
   qc: "🔬 QC",
   sales: "💼 Sales",
   store: "🏪 Store",
-  ho: "📞 HO"
+  ho: "📞 HO",
+  production: "🏭 Production Operator"
 };
 const ROLE_COLORS = {
   admin: "#3b82f6",
@@ -598,7 +599,8 @@ const ROLE_COLORS = {
   qc: "#22c55e",
   sales: "#a855f7",
   store: "#38bdf8",
-  ho: "#ec4899"
+  ho: "#ec4899",
+  production: "#f97316"
 };
 
 // ── Granular Permissions System ──
@@ -705,6 +707,22 @@ const PERMISSION_GROUPS = [{
   }, {
     k: "stock_manage",
     l: "Add / edit materials & import"
+  }, {
+    k: "stock_tomake",
+    l: "View the To Manufacture list"
+  }]
+}, {
+  key: "grinding",
+  label: "⚙️ Grinding",
+  perms: [{
+    k: "grinding_view",
+    l: "View grinding log & reports"
+  }, {
+    k: "grinding_add",
+    l: "Add / edit grinding entries"
+  }, {
+    k: "grinding_manage",
+    l: "Set up machines & reasons, delete any entry"
   }]
 }, {
   key: "testimonials",
@@ -756,11 +774,12 @@ const labelFromPerms = perms => {
 // check permissions when a user has no custom overrides saved, and to pre-fill / offer quick
 // presets in the Users admin panel, so both stay in sync automatically.
 const ROLE_DEFAULT_PERMS = {
-  admin: ["batches_view", "batches_issue", "batches_qc", "complaints_view_all", "complaints_add", "complaints_respond", "leakage_view_all", "leakage_add", "leakage_respond", "rd_view", "rd_edit", "calc_tools", "shade_submit", "shade_approve", "bom_view", "bom_edit", "tasks_own", "tasks_assign", "stock_view", "stock_consume", "stock_manage", "testimonials", "settings_products", "settings_advanced"],
-  issuer: ["batches_view", "batches_issue", "bom_view", "bom_edit", "complaints_view_all", "leakage_view_all", "leakage_add", "tasks_own", "stock_view", "stock_consume", "settings_products", "calc_tools", "shade_approve", "enquiries_dispatch"],
-  qc: ["batches_view", "batches_qc", "rd_view", "rd_edit", "calc_tools", "shade_submit", "complaints_view_all", "complaints_respond", "tasks_own", "settings_advanced"],
+  admin: ["batches_view", "batches_issue", "batches_qc", "complaints_view_all", "complaints_add", "complaints_respond", "leakage_view_all", "leakage_add", "leakage_respond", "rd_view", "rd_edit", "calc_tools", "shade_submit", "shade_approve", "bom_view", "bom_edit", "tasks_own", "tasks_assign", "stock_view", "stock_consume", "stock_manage", "stock_tomake", "grinding_view", "grinding_add", "grinding_manage", "testimonials", "settings_products", "settings_advanced"],
+  issuer: ["batches_view", "batches_issue", "bom_view", "bom_edit", "complaints_view_all", "leakage_view_all", "leakage_add", "tasks_own", "stock_view", "stock_consume", "stock_tomake", "settings_products", "calc_tools", "shade_approve", "enquiries_dispatch"],
+  qc: ["batches_view", "batches_qc", "rd_view", "rd_edit", "calc_tools", "shade_submit", "complaints_view_all", "complaints_respond", "tasks_own", "stock_tomake", "grinding_view", "grinding_add", "settings_advanced"],
   sales: ["complaints_add", "complaints_view_all", "leakage_add", "tasks_own", "testimonials", "enquiries_update"],
-  store: ["stock_view", "stock_consume", "tasks_own", "orders_view", "orders_dispatch"],
+  store: ["stock_view", "stock_consume", "stock_tomake", "tasks_own", "orders_view", "orders_dispatch"],
+  production: ["batches_view", "tasks_own", "grinding_view", "grinding_add"],
   ho: ["enquiries_create", "enquiries_view_all", "complaints_view_all", "leakage_view_all", "leakage_respond", "tasks_own"]
 };
 // Check if user has a specific permission (supports both old roles and new permissions)
@@ -775,15 +794,15 @@ const userHasPerm = (roles, permissions, perm) => {
 
 // Tab access per role
 const CAN_SEE = {
-  dashboard: ["admin", "issuer", "qc", "sales", "store", "ho"],
-  batches: ["admin", "issuer", "qc"],
+  dashboard: ["admin", "issuer", "qc", "sales", "store", "ho", "production"],
+  batches: ["admin", "issuer", "qc", "production"],
   complaints: ["admin", "issuer", "qc", "sales", "ho"],
   leakage: ["admin", "issuer", "sales", "ho"],
   rd: ["admin", "qc"],
   bom: ["admin", "issuer", "qc"],
-  tasks: ["admin", "issuer", "qc", "sales", "store", "ho"],
+  tasks: ["admin", "issuer", "qc", "sales", "store", "ho", "production"],
   testimonials: ["admin", "sales"],
-  stock: ["admin", "store", "qc", "issuer"],
+  stock: ["admin", "store", "qc", "issuer", "production"],
   orders: ["admin", "issuer", "ho", "store"],
   users: ["admin"],
   settings: ["admin", "issuer", "qc"],
@@ -12451,7 +12470,7 @@ function UsersTab({
     style: sl,
     value: createRole,
     onChange: e => setCreateRole(e.target.value)
-  }, ["admin", "issuer", "qc", "sales", "store", "ho"].map(r => /*#__PURE__*/React.createElement("option", {
+  }, ["admin", "issuer", "qc", "sales", "store", "ho", "production"].map(r => /*#__PURE__*/React.createElement("option", {
     key: r,
     value: r
   }, ROLE_LABELS[r])))), /*#__PURE__*/React.createElement(Field, {
@@ -12792,6 +12811,10 @@ function UsersTab({
       label: "📞 HO",
       color: "#ec4899",
       perms: ROLE_DEFAULT_PERMS.ho
+    }, {
+      label: "🏭 Production Operator",
+      color: "#f97316",
+      perms: ROLE_DEFAULT_PERMS.production
     }, {
       label: "🧪 QC + R&D",
       color: "#34d399",
@@ -24690,7 +24713,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 09Dec-C")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 09Dec-D")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -31331,6 +31354,7 @@ function ToManufactureTab({
 function GrindingTab({
   user,
   showToast,
+  canAdd,
   canManage
 }) {
   const h = React.createElement;
@@ -31861,10 +31885,10 @@ function GrindingTab({
       display: "flex",
       gap: "6px"
     }
-  }, h("button", {
+  }, canAdd && h("button", {
     style: btn,
     onClick: () => editRun(r)
-  }, "✏️ Edit"), (canManage || r.createdBy === user.email) && h("button", {
+  }, "✏️ Edit"), canAdd && (canManage || r.createdBy === user.email) && h("button", {
     style: {
       ...btn,
       color: "#f87171"
@@ -31906,7 +31930,7 @@ function GrindingTab({
     style: {
       flex: 1
     }
-  }), view !== "setup" && h("button", {
+  }), view !== "setup" && canAdd && h("button", {
     style: {
       ...btn,
       background: "#14532d",
@@ -31986,7 +32010,7 @@ function GrindingTab({
       color: "#64748b",
       textAlign: "center"
     }
-  }, "No grinding entries in this period. Tap “New grinding entry” to add one."), groupBatch ? batchGroups.map(g => g.runs.length > 1 || g.batch ? h("div", {
+  }, "No grinding entries in this period." + (canAdd ? " Tap “New grinding entry” to add one." : "")), groupBatch ? batchGroups.map(g => g.runs.length > 1 || g.batch ? h("div", {
     key: g.key,
     style: {
       marginBottom: "14px"
@@ -32421,9 +32445,18 @@ function StockTab({
   onAddUnit,
   hp
 }) {
-  const [sub, setSub] = useState("rm");
   const canManage = roles.includes("admin") || roles.includes("issuer") || hp("stock_manage");
   const isAdmin = roles.includes("admin");
+  // each sub-tab has its own permission, so people can be given just the part they need
+  const allowed = {
+    rm: hp("stock_view"),
+    fg: hp("stock_view"),
+    make: hp("stock_tomake"),
+    grind: hp("grinding_view") || hp("grinding_add")
+  };
+  const subList = [["rm", "🧪 RM Stock"], ["fg", "📦 FG Stock"], ["make", "🏭 To Manufacture"], ["grind", "⚙️ Grinding"]].filter(([k]) => allowed[k]);
+  const [subSel, setSub] = useState("rm");
+  const sub = subList.some(([k]) => k === subSel) ? subSel : subList.length ? subList[0][0] : "";
   return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -32432,7 +32465,7 @@ function StockTab({
       borderBottom: "1px solid #1e293b",
       flexWrap: "wrap"
     }
-  }, [["rm", "🧪 RM Stock"], ["fg", "📦 FG Stock"], ["make", "🏭 To Manufacture"], ["grind", "⚙️ Grinding"]].map(([k, l]) => /*#__PURE__*/React.createElement("button", {
+  }, subList.map(([k, l]) => /*#__PURE__*/React.createElement("button", {
     key: k,
     onClick: () => setSub(k),
     style: {
@@ -32467,7 +32500,8 @@ function StockTab({
   }), sub === "grind" && /*#__PURE__*/React.createElement(GrindingTab, {
     user: user,
     showToast: showToast,
-    canManage: canManage
+    canAdd: hp("grinding_add"),
+    canManage: hp("grinding_manage")
   }));
 }
 
@@ -42761,7 +42795,7 @@ function MainApp({
       rd: hp("rd_view"),
       bom: hp("bom_view"),
       tasks: hp("tasks_own"),
-      stock: hp("stock_view"),
+      stock: hp("stock_view") || hp("stock_tomake") || hp("grinding_view") || hp("grinding_add"),
       orders: roles.includes("issuer") || roles.includes("ho") || roles.includes("store") || hp("orders_view") || hp("orders_dispatch") || hp("orders_import"),
       users: isAdmin,
       settings: hp("settings_products") || hp("settings_advanced")
@@ -45570,7 +45604,7 @@ function MainApp({
 // ══════════════════════════════════════════════════════════
 // ROOT
 // ══════════════════════════════════════════════════════════
-const ROLE_PRIORITY = ["admin", "qc", "issuer", "ho", "sales", "store"];
+const ROLE_PRIORITY = ["admin", "qc", "issuer", "ho", "sales", "production", "store"];
 const primaryRole = rolesArr => ROLE_PRIORITY.find(r => (rolesArr || []).includes(r)) || rolesArr?.[0] || null;
 function App() {
   const [user, setUser] = useState(undefined);
