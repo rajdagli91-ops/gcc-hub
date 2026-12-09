@@ -24690,7 +24690,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 09Dec-B")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 09Dec-C")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -31474,9 +31474,7 @@ function GrindingTab({
     machine: cfg.machines[0] || "",
     product: "",
     batchNo: "",
-    isPart: false,
-    partNo: "",
-    batchTotal: "",
+    parts: "1",
     qty: "",
     unit: "kg",
     operator: "",
@@ -31497,9 +31495,7 @@ function GrindingTab({
     machine: r.machine || "",
     product: r.product || "",
     batchNo: r.batchNo || "",
-    isPart: !!r.isPart,
-    partNo: r.partNo ? String(r.partNo) : "",
-    batchTotal: r.batchTotal ? String(r.batchTotal) : "",
+    parts: String(r.parts || (r.isPart ? 2 : 1)),
     qty: String(r.qty == null ? "" : r.qty),
     unit: r.unit || "kg",
     operator: r.operator || "",
@@ -31528,8 +31524,7 @@ function GrindingTab({
       end: x.end,
       min: spanMin(x.start, x.end)
     }));
-    const total = f.isPart ? parseFloat(f.batchTotal) || 0 : 0;
-    if (f.isPart && !f.batchNo.trim()) return showToast("Enter the batch number so the parts can be linked", "error");
+    const parts = Math.max(1, parseInt(f.parts) || 1);
     const delays = f.delays.filter(d => parseFloat(d.min) > 0).map(d => ({
       min: Math.round(parseFloat(d.min)),
       reason: d.reason || "Other"
@@ -31541,9 +31536,7 @@ function GrindingTab({
       const doc = {
         date: sess[0].date,
         sessions: sess,
-        isPart: !!f.isPart,
-        partNo: f.isPart ? parseInt(f.partNo) || null : null,
-        batchTotal: total > 0 ? total : null,
+        parts,
         machine: f.machine,
         product: f.product.trim(),
         productKey: nrm(f.product),
@@ -31694,7 +31687,7 @@ function GrindingTab({
   }, rate(x))))))));
   const csv = () => {
     const q = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
-    const rows = [["Date", "Machine", "Product", "Batch", "Part no.", "Full batch size", "Qty", "Unit", "Time slots", "Run min", "Delay min", "Net min", "Operator", "Delays", "Notes"]].concat(shown.map(r => [r.date, r.machine, r.product, r.batchNo, r.partNo, r.batchTotal, r.qty, r.unit, sessText(r), r.grossMin, r.delayMin, r.netMin, r.operator, (r.delays || []).map(d => d.reason + " " + d.min + "m").join("; "), r.notes]));
+    const rows = [["Date", "Machine", "Product", "Batch", "Parts", "Qty", "Unit", "Time slots", "Run min", "Delay min", "Net min", "Operator", "Delays", "Notes"]].concat(shown.map(r => [r.date, r.machine, r.product, r.batchNo, r.parts || 1, r.qty, r.unit, sessText(r), r.grossMin, r.delayMin, r.netMin, r.operator, (r.delays || []).map(d => d.reason + " " + d.min + "m").join("; "), r.notes]));
     const blob = new Blob(["﻿" + rows.map(r => r.map(q).join(",")).join("\n")], {
       type: "text/csv"
     });
@@ -31816,7 +31809,7 @@ function GrindingTab({
       color: "#94a3b8",
       fontSize: "12px"
     }
-  }, "Batch ", r.batchNo, r.isPart ? " · part " + (r.partNo || "") + (r.batchTotal ? " of full " + fmt(r.batchTotal) + " " + r.unit : "") : "")), h("div", {
+  }, "Batch ", r.batchNo, (r.parts || 1) > 1 ? " · ground in " + r.parts + " parts" : "")), h("div", {
     style: {
       color: "#94a3b8",
       fontSize: "12px"
@@ -31889,10 +31882,10 @@ function GrindingTab({
         runs: [],
         qty: {},
         net: 0,
-        total: 0,
+        parts: 0,
         unit: r.unit || "kg"
       }).runs.push(r);
-      if ((r.batchTotal || 0) > m[k].total) m[k].total = r.batchTotal;
+      m[k].parts += r.parts || 1;
       m[k].qty[r.unit || "kg"] = (m[k].qty[r.unit || "kg"] || 0) + (r.qty || 0);
       m[k].net += r.netMin || 0;
     });
@@ -32009,7 +32002,7 @@ function GrindingTab({
       color: "#93c5fd",
       fontWeight: "700"
     }
-  }, g.product, g.batch ? " — Batch " + g.batch : "", " · ", g.runs.length, " run", g.runs.length > 1 ? "s" : "", " · ", qtyText(g.qty), g.total ? " of " + fmt(g.total) + " " + g.unit + " (" + Math.round((g.qty[g.unit] || 0) / g.total * 100) + "%" + ((g.qty[g.unit] || 0) >= g.total ? " ✓ complete" : " — balance " + fmt(g.total - (g.qty[g.unit] || 0)) + " " + g.unit) + ")" : "", " · net ", dur(g.net)), g.runs.map(runCard)) : runCard(g.runs[0])) : shown.map(runCard)), view === "reports" && h("div", null, h("div", {
+  }, g.product, g.batch ? " — Batch " + g.batch : "", " · ", g.runs.length, " run", g.runs.length > 1 ? "s" : "", " · ", qtyText(g.qty), g.parts > 1 ? " · ground in " + g.parts + " parts" : "", " · net ", dur(g.net)), g.runs.map(runCard)) : runCard(g.runs[0])) : shown.map(runCard)), view === "reports" && h("div", null, h("div", {
     style: {
       display: "flex",
       justifyContent: "flex-end",
@@ -32140,7 +32133,7 @@ function GrindingTab({
     value: p
   })))), h("div", null, h("label", {
     style: lbl
-  }, "Batch no. (same number if one batch is ground in several runs)"), h("input", {
+  }, "Batch no."), h("input", {
     style: inp,
     value: f.batchNo,
     onChange: e => setForm({
@@ -32178,51 +32171,18 @@ function GrindingTab({
       gridColumn: "1 / -1"
     }
   }, h("label", {
-    style: {
-      ...lbl,
-      display: "flex",
-      alignItems: "center",
-      gap: "8px",
-      cursor: "pointer",
-      color: f.isPart ? "#fcd34d" : "#94a3b8"
-    }
-  }, h("input", {
-    type: "checkbox",
-    checked: !!f.isPart,
-    onChange: e => setForm({
-      ...f,
-      isPart: e.target.checked
-    })
-  }), "This is only a PART of a bigger batch (ground in several runs)"), f.isPart && h("div", {
-    style: {
-      display: "grid",
-      gridTemplateColumns: "1fr 1fr",
-      gap: "10px",
-      marginTop: "6px"
-    }
-  }, h("div", null, h("label", {
     style: lbl
-  }, "Part no. (1, 2, 3 …)"), h("input", {
+  }, "Batch ground in how many parts? (1 = whole batch at once)"), h("input", {
     style: inp,
     type: "number",
     inputMode: "numeric",
-    value: f.partNo,
+    min: "1",
+    value: f.parts,
     onChange: e => setForm({
       ...f,
-      partNo: e.target.value
+      parts: e.target.value
     })
-  })), h("div", null, h("label", {
-    style: lbl
-  }, "Full batch size (", f.unit, ")"), h("input", {
-    style: inp,
-    type: "number",
-    inputMode: "decimal",
-    value: f.batchTotal,
-    onChange: e => setForm({
-      ...f,
-      batchTotal: e.target.value
-    })
-  })))), h("div", {
+  })), h("div", {
     style: {
       gridColumn: "1 / -1"
     }
