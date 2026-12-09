@@ -24690,7 +24690,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 01Dec-A")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 09Dec-A")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -31327,6 +31327,977 @@ function ToManufactureTab({
   }, x.name, " — pending ", fmt(x.pending + x.inDisp)))));
 }
 
+// ── Grinding log: one entry per grinding run, filled in by the supervisor at shift end ──
+function GrindingTab({
+  user,
+  showToast,
+  canManage
+}) {
+  const h = React.createElement;
+  const localDay = (d = new Date()) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  const addDays = (s, n) => {
+    const d = new Date(s + "T12:00:00");
+    d.setDate(d.getDate() + n);
+    return localDay(d);
+  };
+  const DEF = {
+    machines: ["Mill 1", "Mill 2", "Mill 3"],
+    operators: [],
+    reasons: ["Power cut", "Machine breakdown", "Waiting for material", "Waiting for QC / shade approval", "Changeover / cleaning", "Waiting for operator", "Other"]
+  };
+  const [cfg, setCfg] = useState(DEF);
+  const [runs, setRuns] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [view, setView] = useState("log"); // log | reports | setup
+  const [range, setRange] = useState("7");
+  const [fromD, setFromD] = useState(addDays(localDay(), -6));
+  const [toD, setToD] = useState(localDay());
+  const [machineF, setMachineF] = useState("");
+  const [groupBatch, setGroupBatch] = useState(false);
+  const [form, setForm] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [newItem, setNewItem] = useState({
+    machines: "",
+    operators: "",
+    reasons: ""
+  });
+  const pickRange = r => {
+    setRange(r);
+    const t = localDay();
+    if (r === "1") {
+      setFromD(t);
+      setToD(t);
+    } else if (r === "7" || r === "30") {
+      setFromD(addDays(t, -(parseInt(r) - 1)));
+      setToD(t);
+    } else if (r === "month") {
+      setFromD(t.slice(0, 8) + "01");
+      setToD(t);
+    }
+  };
+  useEffect(() => {
+    const u1 = C("grinding_config").doc("main").onSnapshot(d => {
+      if (d.exists) {
+        const x = d.data();
+        setCfg({
+          machines: Array.isArray(x.machines) ? x.machines : DEF.machines,
+          operators: Array.isArray(x.operators) ? x.operators : [],
+          reasons: Array.isArray(x.reasons) && x.reasons.length ? x.reasons : DEF.reasons
+        });
+      }
+    }, () => {});
+    const u2 = C("fg_products").onSnapshot(s => setProducts(s.docs.map(d => d.data().name || "")), () => {});
+    return () => {
+      u1();
+      u2();
+    };
+  }, []);
+  useEffect(() => {
+    return C("grinding_runs").where("date", ">=", fromD).onSnapshot(s => setRuns(s.docs.map(d => ({
+      id: d.id,
+      ...d.data()
+    }))), e => showToast("Could not read grinding entries: " + e.message, "error"));
+  }, [fromD]);
+  const saveCfg = async next => {
+    setCfg(next);
+    try {
+      await C("grinding_config").doc("main").set({
+        ...next,
+        by: user.email,
+        at: new Date().toISOString()
+      });
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+  };
+  // "SYN BLACK POPULAR 4 L" → "SYN BLACK POPULAR" (grinding is done per product, not per pack size)
+  const familyOf = name => String(name || "").replace(/[\s(]*\(?\s*\d+(?:\.\d+)?\s*(?:ltr|lt|l|kg|k|gm|g|ml)\s*\)?\s*$/i, "").replace(/[\s(]+$/, "").replace(/\s+/g, " ").trim();
+  const nrm = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const catalogue = [...new Set(products.map(familyOf).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const productNames = [...new Set([...catalogue, ...runs.map(r => r.product).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
+  const operatorNames = [...new Set([...cfg.operators, ...runs.map(r => r.operator).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
+  const toMin = t => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(t || "");
+    return m ? parseInt(m[1]) * 60 + parseInt(m[2]) : null;
+  };
+  const spanMin = (s, e) => {
+    const a = toMin(s),
+      b = toMin(e);
+    if (a == null || b == null || a === b) return null;
+    return b > a ? b - a : b + 1440 - a; // finishing after midnight is fine
+  };
+  const dur = m => m == null || isNaN(m) ? "—" : Math.floor(m / 60) + "h " + String(Math.round(m % 60)).padStart(2, "0") + "m";
+  const fmt = n => Math.round(n * 100) / 100;
+  const qtyText = o => Object.keys(o).length ? Object.entries(o).map(([u, v]) => fmt(v) + " " + u).join(" · ") : "—";
+  const card = {
+    background: "#0b1220",
+    border: "1px solid #1e293b",
+    borderRadius: "10px",
+    padding: "12px 14px",
+    marginBottom: "10px"
+  };
+  const btn = {
+    background: "#1e293b",
+    border: "1px solid #334155",
+    borderRadius: "7px",
+    padding: "6px 12px",
+    color: "#e2e8f0",
+    fontSize: "12px",
+    fontWeight: "700",
+    cursor: "pointer"
+  };
+  const lbl = {
+    fontSize: "11px",
+    color: "#64748b",
+    fontWeight: "700",
+    marginBottom: "4px",
+    display: "block"
+  };
+  const shown = runs.filter(r => r.date >= fromD && r.date <= toD && (!machineF || r.machine === machineF)).sort((a, b) => (b.date + (b.start || "")).localeCompare(a.date + (a.start || "")));
+
+  // ── entry form ──
+  const blank = () => ({
+    id: null,
+    date: localDay(),
+    machine: cfg.machines[0] || "",
+    product: "",
+    batchNo: "",
+    qty: "",
+    unit: "kg",
+    start: "",
+    end: "",
+    operator: "",
+    delays: [],
+    notes: ""
+  });
+  const editRun = r => setForm({
+    id: r.id,
+    date: r.date,
+    machine: r.machine || "",
+    product: r.product || "",
+    batchNo: r.batchNo || "",
+    qty: String(r.qty == null ? "" : r.qty),
+    unit: r.unit || "kg",
+    start: r.start || "",
+    end: r.end || "",
+    operator: r.operator || "",
+    delays: (r.delays || []).map(d => ({
+      min: String(d.min),
+      reason: d.reason
+    })),
+    notes: r.notes || ""
+  });
+  const save = async () => {
+    const f = form;
+    if (!f.machine) return showToast("Pick the machine", "error");
+    if (!f.product.trim()) return showToast("Enter the product", "error");
+    const q = parseFloat(f.qty);
+    if (!(q > 0)) return showToast("Enter the quantity ground", "error");
+    const gross = spanMin(f.start, f.end);
+    if (gross == null) return showToast("Enter valid start and end times (start and end can't be the same)", "error");
+    const delays = f.delays.filter(d => parseFloat(d.min) > 0).map(d => ({
+      min: Math.round(parseFloat(d.min)),
+      reason: d.reason || "Other"
+    }));
+    const delayMin = delays.reduce((a, d) => a + d.min, 0);
+    if (delayMin > gross) return showToast("Delays (" + delayMin + " min) are longer than the run (" + gross + " min)", "error");
+    setSaving(true);
+    try {
+      const doc = {
+        date: f.date,
+        machine: f.machine,
+        product: f.product.trim(),
+        productKey: nrm(f.product),
+        inCatalogue: catalogue.some(c => nrm(c) === nrm(f.product)),
+        batchNo: f.batchNo.trim(),
+        qty: q,
+        unit: f.unit,
+        start: f.start,
+        end: f.end,
+        grossMin: gross,
+        delays,
+        delayMin,
+        netMin: gross - delayMin,
+        operator: f.operator.trim(),
+        notes: f.notes.trim()
+      };
+      if (f.id) await C("grinding_runs").doc(f.id).update({
+        ...doc,
+        updatedBy: user.email,
+        updatedAt: ts()
+      });else await C("grinding_runs").add({
+        ...doc,
+        createdBy: user.email,
+        createdAt: ts()
+      });
+      showToast("Grinding entry saved ✓");
+      setForm(null);
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+    setSaving(false);
+  };
+  const del = async r => {
+    if (!window.confirm("Delete this grinding entry (" + r.machine + ", " + r.product + ")?")) return;
+    try {
+      await C("grinding_runs").doc(r.id).delete();
+      showToast("Deleted");
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+  };
+
+  // ── numbers for the reports ──
+  const agg = keyFn => {
+    const m = {};
+    shown.forEach(r => {
+      const k = keyFn(r) || "(not entered)";
+      const x = m[k] = m[k] || {
+        key: k,
+        runs: 0,
+        qty: {},
+        gross: 0,
+        delay: 0,
+        net: 0
+      };
+      x.runs++;
+      x.qty[r.unit || "kg"] = (x.qty[r.unit || "kg"] || 0) + (r.qty || 0);
+      x.gross += r.grossMin || 0;
+      x.delay += r.delayMin || 0;
+      x.net += r.netMin || 0;
+    });
+    return Object.values(m).sort((a, b) => b.net - a.net);
+  };
+  const rate = x => {
+    const e = Object.entries(x.qty);
+    return x.net > 0 && e.length ? e.map(([u, v]) => fmt(v / (x.net / 60)) + " " + u + "/h").join(" · ") : "—";
+  };
+  const reasonRows = (() => {
+    const m = {};
+    shown.forEach(r => (r.delays || []).forEach(d => {
+      const x = m[d.reason] = m[d.reason] || {
+        key: d.reason,
+        min: 0,
+        n: 0
+      };
+      x.min += d.min;
+      x.n++;
+    }));
+    return Object.values(m).sort((a, b) => b.min - a.min);
+  })();
+  const totalDelay = reasonRows.reduce((a, x) => a + x.min, 0);
+  const th = {
+    textAlign: "left",
+    padding: "6px 8px",
+    color: "#64748b",
+    fontSize: "11px",
+    borderBottom: "1px solid #1e293b",
+    whiteSpace: "nowrap"
+  };
+  const td = {
+    padding: "6px 8px",
+    fontSize: "12.5px",
+    color: "#e2e8f0",
+    borderBottom: "1px solid #111827"
+  };
+  const table = (title, rows, withRate) => h("div", {
+    style: card
+  }, h("div", {
+    style: {
+      fontSize: "12px",
+      fontWeight: "700",
+      color: "#93c5fd",
+      marginBottom: "6px"
+    }
+  }, title), rows.length === 0 ? h("div", {
+    style: {
+      color: "#64748b",
+      fontSize: "12px"
+    }
+  }, "No entries in this period.") : h("div", {
+    style: {
+      overflowX: "auto"
+    }
+  }, h("table", {
+    style: {
+      borderCollapse: "collapse",
+      width: "100%"
+    }
+  }, h("thead", null, h("tr", null, ["Name", "Runs", "Ground", "Run time", "Delay", "Net grinding", withRate ? "Output / hour" : null].filter(Boolean).map(c => h("th", {
+    key: c,
+    style: th
+  }, c)))), h("tbody", null, rows.map(x => h("tr", {
+    key: x.key
+  }, h("td", {
+    style: {
+      ...td,
+      fontWeight: "700"
+    }
+  }, x.key), h("td", {
+    style: td
+  }, x.runs), h("td", {
+    style: td
+  }, qtyText(x.qty)), h("td", {
+    style: td
+  }, dur(x.gross)), h("td", {
+    style: {
+      ...td,
+      color: x.delay ? "#fbbf24" : "#e2e8f0"
+    }
+  }, dur(x.delay)), h("td", {
+    style: {
+      ...td,
+      color: "#4ade80",
+      fontWeight: "700"
+    }
+  }, dur(x.net)), withRate && h("td", {
+    style: td
+  }, rate(x))))))));
+  const csv = () => {
+    const q = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+    const rows = [["Date", "Machine", "Product", "Batch", "Qty", "Unit", "Start", "End", "Run min", "Delay min", "Net min", "Operator", "Delays", "Notes"]].concat(shown.map(r => [r.date, r.machine, r.product, r.batchNo, r.qty, r.unit, r.start, r.end, r.grossMin, r.delayMin, r.netMin, r.operator, (r.delays || []).map(d => d.reason + " " + d.min + "m").join("; "), r.notes]));
+    const blob = new Blob(["﻿" + rows.map(r => r.map(q).join(",")).join("\n")], {
+      type: "text/csv"
+    });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "grinding_" + fromD + "_to_" + toD + ".csv";
+    a.click();
+  };
+  const chip = (txt, onX) => h("span", {
+    key: txt,
+    style: {
+      background: "#1e293b",
+      border: "1px solid #475569",
+      borderRadius: "14px",
+      padding: "3px 10px",
+      fontSize: "12px",
+      color: "#e2e8f0"
+    }
+  }, txt, onX && h("span", {
+    onClick: onX,
+    style: {
+      marginLeft: "8px",
+      cursor: "pointer",
+      color: "#f87171"
+    }
+  }, "✕"));
+  const setupBlock = (k, title, hint) => h("div", {
+    style: card
+  }, h("div", {
+    style: {
+      fontSize: "12px",
+      fontWeight: "700",
+      color: "#93c5fd",
+      marginBottom: "4px"
+    }
+  }, title), h("div", {
+    style: {
+      fontSize: "11px",
+      color: "#64748b",
+      marginBottom: "8px"
+    }
+  }, hint), h("div", {
+    style: {
+      display: "flex",
+      flexWrap: "wrap",
+      gap: "6px",
+      marginBottom: "8px"
+    }
+  }, cfg[k].map(x => chip(x, () => saveCfg({
+    ...cfg,
+    [k]: cfg[k].filter(y => y !== x)
+  })))), h("div", {
+    style: {
+      display: "flex",
+      gap: "6px"
+    }
+  }, h("input", {
+    style: {
+      ...inp,
+      flex: 1
+    },
+    value: newItem[k],
+    placeholder: "Add…",
+    onChange: e => setNewItem({
+      ...newItem,
+      [k]: e.target.value
+    })
+  }), h("button", {
+    style: btn,
+    onClick: () => {
+      const v = newItem[k].trim();
+      if (!v || cfg[k].includes(v)) return;
+      saveCfg({
+        ...cfg,
+        [k]: [...cfg[k], v]
+      });
+      setNewItem({
+        ...newItem,
+        [k]: ""
+      });
+    }
+  }, "Add")));
+  const tabBtn = (k, l) => h("button", {
+    key: k,
+    onClick: () => setView(k),
+    style: {
+      ...btn,
+      background: view === k ? "#1e3a5f" : "#1e293b",
+      border: "1px solid " + (view === k ? "#3b82f6" : "#334155"),
+      color: view === k ? "#93c5fd" : "#94a3b8"
+    }
+  }, l);
+  const runCard = r => h("div", {
+    key: r.id,
+    style: card
+  }, h("div", {
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      gap: "8px",
+      flexWrap: "wrap"
+    }
+  }, h("div", null, h("span", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      fontSize: "14px"
+    }
+  }, r.product), h("span", {
+    style: {
+      marginLeft: "8px",
+      color: "#93c5fd",
+      fontSize: "12px",
+      fontWeight: "700"
+    }
+  }, r.machine), r.batchNo && h("span", {
+    style: {
+      marginLeft: "8px",
+      color: "#94a3b8",
+      fontSize: "12px"
+    }
+  }, "Batch ", r.batchNo)), h("div", {
+    style: {
+      color: "#94a3b8",
+      fontSize: "12px"
+    }
+  }, new Date(r.date + "T12:00:00").toLocaleDateString("en-IN", {
+    weekday: "short",
+    day: "2-digit",
+    month: "short"
+  }))), h("div", {
+    style: {
+      marginTop: "6px",
+      fontSize: "12.5px",
+      color: "#cbd5e1",
+      display: "flex",
+      gap: "14px",
+      flexWrap: "wrap"
+    }
+  }, h("span", null, "⚖ ", fmt(r.qty), " ", r.unit), h("span", null, "🕐 ", r.start, "–", r.end, " (", dur(r.grossMin), ")"), h("span", {
+    style: {
+      color: "#4ade80",
+      fontWeight: "700"
+    }
+  }, "Net grinding ", dur(r.netMin)), r.operator && h("span", null, "👷 ", r.operator)), (r.delays || []).length > 0 && h("div", {
+    style: {
+      marginTop: "6px",
+      display: "flex",
+      gap: "6px",
+      flexWrap: "wrap"
+    }
+  }, r.delays.map((d, i) => h("span", {
+    key: i,
+    style: {
+      background: "#451a03",
+      border: "1px solid #92400e",
+      borderRadius: "12px",
+      padding: "2px 9px",
+      fontSize: "11.5px",
+      color: "#fcd34d"
+    }
+  }, "⏳ ", d.reason, " · ", d.min, " min"))), r.notes && h("div", {
+    style: {
+      marginTop: "6px",
+      fontSize: "12px",
+      color: "#94a3b8"
+    }
+  }, r.notes), h("div", {
+    style: {
+      marginTop: "8px",
+      display: "flex",
+      gap: "6px"
+    }
+  }, h("button", {
+    style: btn,
+    onClick: () => editRun(r)
+  }, "✏️ Edit"), (canManage || r.createdBy === user.email) && h("button", {
+    style: {
+      ...btn,
+      color: "#f87171"
+    },
+    onClick: () => del(r)
+  }, "🗑 Delete")));
+  const batchGroups = (() => {
+    const m = {};
+    shown.forEach(r => {
+      const k = r.batchNo ? r.productKey + "|" + nrm(r.batchNo) : "single|" + r.id;
+      (m[k] = m[k] || {
+        key: k,
+        batch: r.batchNo,
+        product: r.product,
+        runs: [],
+        qty: {},
+        net: 0
+      }).runs.push(r);
+      m[k].qty[r.unit || "kg"] = (m[k].qty[r.unit || "kg"] || 0) + (r.qty || 0);
+      m[k].net += r.netMin || 0;
+    });
+    return Object.values(m);
+  })();
+
+  // ── screen ──
+  const f = form;
+  return h("div", null, h("div", {
+    style: {
+      display: "flex",
+      gap: "6px",
+      flexWrap: "wrap",
+      marginBottom: "12px",
+      alignItems: "center"
+    }
+  }, tabBtn("log", "📝 Entries"), tabBtn("reports", "📊 Reports"), canManage && tabBtn("setup", "⚙ Machines & reasons"), h("span", {
+    style: {
+      flex: 1
+    }
+  }), view !== "setup" && h("button", {
+    style: {
+      ...btn,
+      background: "#14532d",
+      border: "1px solid #16a34a",
+      color: "#86efac"
+    },
+    onClick: () => setForm(blank())
+  }, "➕ New grinding entry")), view !== "setup" && h("div", {
+    style: {
+      ...card,
+      display: "flex",
+      gap: "8px",
+      flexWrap: "wrap",
+      alignItems: "center"
+    }
+  }, [["1", "Today"], ["7", "7 days"], ["30", "30 days"], ["month", "This month"], ["custom", "Custom"]].map(([k, l]) => h("button", {
+    key: k,
+    onClick: () => pickRange(k),
+    style: {
+      ...btn,
+      background: range === k ? "#1e3a5f" : "#1e293b",
+      border: "1px solid " + (range === k ? "#3b82f6" : "#334155"),
+      color: range === k ? "#93c5fd" : "#94a3b8"
+    }
+  }, l)), range === "custom" && h(React.Fragment, null, h("input", {
+    type: "date",
+    value: fromD,
+    onChange: e => setFromD(e.target.value),
+    style: {
+      ...inp,
+      width: "150px"
+    }
+  }), h("span", {
+    style: {
+      color: "#64748b"
+    }
+  }, "to"), h("input", {
+    type: "date",
+    value: toD,
+    onChange: e => setToD(e.target.value),
+    style: {
+      ...inp,
+      width: "150px"
+    }
+  })), h("select", {
+    value: machineF,
+    onChange: e => setMachineF(e.target.value),
+    style: {
+      ...sl,
+      width: "150px"
+    }
+  }, h("option", {
+    value: ""
+  }, "All machines"), cfg.machines.map(m => h("option", {
+    key: m,
+    value: m
+  }, m))), h("span", {
+    style: {
+      color: "#64748b",
+      fontSize: "12px"
+    }
+  }, shown.length, " entr", shown.length === 1 ? "y" : "ies")), view === "log" && h("div", null, h("div", {
+    style: {
+      marginBottom: "10px"
+    }
+  }, h("button", {
+    style: {
+      ...btn,
+      background: groupBatch ? "#14532d" : "#1e293b",
+      border: "1px solid " + (groupBatch ? "#16a34a" : "#334155"),
+      color: groupBatch ? "#86efac" : "#94a3b8"
+    },
+    onClick: () => setGroupBatch(!groupBatch)
+  }, groupBatch ? "☑ Grouped by batch" : "☐ Group runs by batch")), shown.length === 0 && h("div", {
+    style: {
+      ...card,
+      color: "#64748b",
+      textAlign: "center"
+    }
+  }, "No grinding entries in this period. Tap “New grinding entry” to add one."), groupBatch ? batchGroups.map(g => g.runs.length > 1 || g.batch ? h("div", {
+    key: g.key,
+    style: {
+      marginBottom: "14px"
+    }
+  }, h("div", {
+    style: {
+      background: "#0f1d35",
+      border: "1px solid #1e3a5f",
+      borderRadius: "8px",
+      padding: "8px 12px",
+      marginBottom: "6px",
+      fontSize: "12.5px",
+      color: "#93c5fd",
+      fontWeight: "700"
+    }
+  }, g.product, g.batch ? " — Batch " + g.batch : "", " · ", g.runs.length, " run", g.runs.length > 1 ? "s" : "", " · ", qtyText(g.qty), " · net ", dur(g.net)), g.runs.map(runCard)) : runCard(g.runs[0])) : shown.map(runCard)), view === "reports" && h("div", null, h("div", {
+    style: {
+      display: "flex",
+      justifyContent: "flex-end",
+      marginBottom: "8px"
+    }
+  }, h("button", {
+    style: btn,
+    onClick: csv
+  }, "⬇ Download CSV")), h("div", {
+    style: {
+      fontSize: "11px",
+      color: "#64748b",
+      marginBottom: "8px"
+    }
+  }, "Run time = start to end of the run. Delay = minutes lost inside the run. Net grinding = run time − delay."), table("Machine-wise", agg(r => r.machine), true), table("Operator-wise", agg(r => r.operator), true), table("Product-wise", agg(r => r.product), true), h("div", {
+    style: card
+  }, h("div", {
+    style: {
+      fontSize: "12px",
+      fontWeight: "700",
+      color: "#93c5fd",
+      marginBottom: "8px"
+    }
+  }, "Delay reasons — ", dur(totalDelay), " lost in total"), reasonRows.length === 0 ? h("div", {
+    style: {
+      color: "#64748b",
+      fontSize: "12px"
+    }
+  }, "No delays recorded in this period.") : reasonRows.map(x => h("div", {
+    key: x.key,
+    style: {
+      marginBottom: "7px"
+    }
+  }, h("div", {
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      fontSize: "12.5px",
+      color: "#e2e8f0"
+    }
+  }, h("span", null, x.key, " (", x.n, "×)"), h("b", {
+    style: {
+      color: "#fbbf24"
+    }
+  }, dur(x.min))), h("div", {
+    style: {
+      height: "6px",
+      background: "#1e293b",
+      borderRadius: "3px",
+      marginTop: "3px"
+    }
+  }, h("div", {
+    style: {
+      height: "6px",
+      borderRadius: "3px",
+      background: "#f59e0b",
+      width: Math.max(2, x.min / (reasonRows[0].min || 1) * 100) + "%"
+    }
+  })))))), view === "setup" && canManage && h("div", null, setupBlock("machines", "Grinding machines", "The list shown in the entry form."), setupBlock("reasons", "Delay reasons", "What the supervisor picks from when time was lost."), setupBlock("operators", "Operators", "Optional suggestions. Names typed in an entry are remembered too.")), f && h("div", {
+    style: {
+      position: "fixed",
+      inset: 0,
+      background: "rgba(0,0,0,.7)",
+      zIndex: 1000,
+      overflowY: "auto",
+      padding: "16px"
+    },
+    onClick: e => {
+      if (e.target === e.currentTarget) setForm(null);
+    }
+  }, h("div", {
+    style: {
+      maxWidth: "560px",
+      margin: "0 auto",
+      background: "#0f172a",
+      border: "1px solid #334155",
+      borderRadius: "12px",
+      padding: "16px"
+    }
+  }, h("div", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      fontSize: "15px",
+      marginBottom: "12px"
+    }
+  }, f.id ? "Edit grinding entry" : "New grinding entry"), h("div", {
+    style: {
+      display: "grid",
+      gridTemplateColumns: "1fr 1fr",
+      gap: "10px"
+    }
+  }, h("div", null, h("label", {
+    style: lbl
+  }, "Date"), h("input", {
+    type: "date",
+    style: inp,
+    value: f.date,
+    onChange: e => setForm({
+      ...f,
+      date: e.target.value
+    })
+  })), h("div", null, h("label", {
+    style: lbl
+  }, "Machine"), h("select", {
+    style: sl,
+    value: f.machine,
+    onChange: e => setForm({
+      ...f,
+      machine: e.target.value
+    })
+  }, cfg.machines.map(m => h("option", {
+    key: m,
+    value: m
+  }, m)))), h("div", {
+    style: {
+      gridColumn: "1 / -1"
+    }
+  }, h("label", {
+    style: lbl
+  }, "Product (pick from the list or type any name)"), h("input", {
+    style: inp,
+    list: "grind-products",
+    value: f.product,
+    placeholder: "e.g. SYN BLACK POPULAR",
+    onChange: e => setForm({
+      ...f,
+      product: e.target.value
+    })
+  }), h("datalist", {
+    id: "grind-products"
+  }, productNames.map(p => h("option", {
+    key: p,
+    value: p
+  })))), h("div", null, h("label", {
+    style: lbl
+  }, "Batch no. (same number if one batch is ground in several runs)"), h("input", {
+    style: inp,
+    value: f.batchNo,
+    onChange: e => setForm({
+      ...f,
+      batchNo: e.target.value
+    })
+  })), h("div", null, h("label", {
+    style: lbl
+  }, "Quantity ground in this run"), h("div", {
+    style: {
+      display: "flex",
+      gap: "6px"
+    }
+  }, h("input", {
+    style: inp,
+    type: "number",
+    inputMode: "decimal",
+    value: f.qty,
+    onChange: e => setForm({
+      ...f,
+      qty: e.target.value
+    })
+  }), h("select", {
+    style: {
+      ...sl,
+      width: "80px"
+    },
+    value: f.unit,
+    onChange: e => setForm({
+      ...f,
+      unit: e.target.value
+    })
+  }, h("option", null, "kg"), h("option", null, "L")))), h("div", null, h("label", {
+    style: lbl
+  }, "Start time"), h("input", {
+    type: "time",
+    style: inp,
+    value: f.start,
+    onChange: e => setForm({
+      ...f,
+      start: e.target.value
+    })
+  })), h("div", null, h("label", {
+    style: lbl
+  }, "End time"), h("input", {
+    type: "time",
+    style: inp,
+    value: f.end,
+    onChange: e => setForm({
+      ...f,
+      end: e.target.value
+    })
+  })), h("div", {
+    style: {
+      gridColumn: "1 / -1"
+    }
+  }, h("label", {
+    style: lbl
+  }, "Operator (who was grinding)"), h("input", {
+    style: inp,
+    list: "grind-ops",
+    value: f.operator,
+    onChange: e => setForm({
+      ...f,
+      operator: e.target.value
+    })
+  }), h("datalist", {
+    id: "grind-ops"
+  }, operatorNames.map(p => h("option", {
+    key: p,
+    value: p
+  }))))), (() => {
+    const gross = spanMin(f.start, f.end);
+    const dl = f.delays.reduce((a, d) => a + (parseFloat(d.min) || 0), 0);
+    return h("div", {
+      style: {
+        margin: "10px 0",
+        fontSize: "12.5px",
+        color: "#94a3b8"
+      }
+    }, "Run time: ", h("b", {
+      style: {
+        color: "#e2e8f0"
+      }
+    }, dur(gross)), " · Delay: ", h("b", {
+      style: {
+        color: "#fbbf24"
+      }
+    }, dur(dl)), " · Net grinding: ", h("b", {
+      style: {
+        color: "#4ade80"
+      }
+    }, gross == null ? "—" : dur(gross - dl)));
+  })(), h("div", {
+    style: {
+      ...card,
+      background: "#0b1220"
+    }
+  }, h("div", {
+    style: {
+      fontSize: "11px",
+      color: "#64748b",
+      fontWeight: "700",
+      marginBottom: "6px"
+    }
+  }, "DELAYS inside this run (minutes lost and why)"), f.delays.map((d, i) => h("div", {
+    key: i,
+    style: {
+      display: "flex",
+      gap: "6px",
+      marginBottom: "6px"
+    }
+  }, h("input", {
+    style: {
+      ...inp,
+      width: "90px"
+    },
+    type: "number",
+    inputMode: "numeric",
+    placeholder: "min",
+    value: d.min,
+    onChange: e => setForm({
+      ...f,
+      delays: f.delays.map((x, j) => j === i ? {
+        ...x,
+        min: e.target.value
+      } : x)
+    })
+  }), h("select", {
+    style: sl,
+    value: d.reason,
+    onChange: e => setForm({
+      ...f,
+      delays: f.delays.map((x, j) => j === i ? {
+        ...x,
+        reason: e.target.value
+      } : x)
+    })
+  }, cfg.reasons.map(r => h("option", {
+    key: r,
+    value: r
+  }, r))), h("button", {
+    style: {
+      ...btn,
+      color: "#f87171"
+    },
+    onClick: () => setForm({
+      ...f,
+      delays: f.delays.filter((_, j) => j !== i)
+    })
+  }, "✕"))), h("button", {
+    style: btn,
+    onClick: () => setForm({
+      ...f,
+      delays: [...f.delays, {
+        min: "",
+        reason: cfg.reasons[0]
+      }]
+    })
+  }, "➕ Add a delay")), h("label", {
+    style: lbl
+  }, "Notes (optional)"), h("textarea", {
+    style: {
+      ...inp,
+      minHeight: "56px"
+    },
+    value: f.notes,
+    onChange: e => setForm({
+      ...f,
+      notes: e.target.value
+    })
+  }), h("div", {
+    style: {
+      display: "flex",
+      gap: "8px",
+      marginTop: "14px",
+      justifyContent: "flex-end"
+    }
+  }, h("button", {
+    style: btn,
+    onClick: () => setForm(null)
+  }, "Cancel"), h("button", {
+    disabled: saving,
+    style: {
+      ...btn,
+      background: "#166534",
+      border: "1px solid #16a34a",
+      color: "#dcfce7",
+      opacity: saving ? 0.6 : 1
+    },
+    onClick: save
+  }, saving ? "Saving…" : "Save entry")))));
+}
 function StockTab({
   role,
   roles,
@@ -31349,7 +32320,7 @@ function StockTab({
       borderBottom: "1px solid #1e293b",
       flexWrap: "wrap"
     }
-  }, [["rm", "🧪 RM Stock"], ["fg", "📦 FG Stock"], ["make", "🏭 To Manufacture"]].map(([k, l]) => /*#__PURE__*/React.createElement("button", {
+  }, [["rm", "🧪 RM Stock"], ["fg", "📦 FG Stock"], ["make", "🏭 To Manufacture"], ["grind", "⚙️ Grinding"]].map(([k, l]) => /*#__PURE__*/React.createElement("button", {
     key: k,
     onClick: () => setSub(k),
     style: {
@@ -31378,6 +32349,10 @@ function StockTab({
     sysUnits: sysUnits,
     canManage: canManage
   }), sub === "make" && /*#__PURE__*/React.createElement(ToManufactureTab, {
+    user: user,
+    showToast: showToast,
+    canManage: canManage
+  }), sub === "grind" && /*#__PURE__*/React.createElement(GrindingTab, {
     user: user,
     showToast: showToast,
     canManage: canManage
@@ -40904,7 +41879,9 @@ function MainApp({
     }
   };
   const [rdSubTab, setRdSubTab] = useState("projects");
-  const [batchSubTab, setBatchSubTab] = useState("batches"); // "batches" | "oldstock"
+  const [batchSubTab, setBatchSubTab] = useState("batches"); // "batches" | "oldstock" | "bom"
+  const canSeeBom = isAdmin || hp("bom_view") || CAN_SEE.bom.some(r => roles.includes(r));
+  const canSeeBatchList = isAdmin || hp("batches_view") || CAN_SEE.batches.some(r => roles.includes(r));
 
   // Products & QC params loaded from Firestore settings
   const [sysProducts, setSysProducts] = useState(null); // null = not yet loaded
@@ -41056,6 +42033,9 @@ function MainApp({
     if (key === "testimonials" || key === "enquiries") {
       setComplaintsSubTab(key);
       trySetTab("complaints");
+    } else if (key === "bom") {
+      setBatchSubTab("bom");
+      trySetTab("batches");
     } else {
       trySetTab(key);
     }
@@ -41646,9 +42626,6 @@ function MainApp({
     key: "rd",
     label: t("rd")
   }, {
-    key: "bom",
-    label: t("bom")
-  }, {
     key: "tasks",
     label: t("tasks")
   }, {
@@ -41667,7 +42644,7 @@ function MainApp({
     if (isAdmin) return true;
     const permMap = {
       dashboard: true,
-      batches: hp("batches_view"),
+      batches: hp("batches_view") || hp("bom_view") || CAN_SEE.bom.some(r => roles.includes(r)),
       complaints: hp("complaints_view_all") || hp("complaints_add") || hp("leakage_view_all") || hp("leakage_add") || hasTestimonialsAccess || hasEnquiriesAccess,
       rd: hp("rd_view"),
       bom: hp("bom_view"),
@@ -42044,7 +43021,7 @@ function MainApp({
       marginBottom: "18px",
       borderBottom: "1px solid #1e293b"
     }
-  }, [["batches", "📦 Batch List"], ["oldstock", "🗃 Old/Rejected Material"]].map(([key, label]) => /*#__PURE__*/React.createElement("button", {
+  }, [["batches", "📦 Batch List"], ["oldstock", "🗃 Old/Rejected Material"], ["bom", "📋 BOM"]].filter(([key]) => key === "bom" ? canSeeBom : canSeeBatchList).map(([key, label]) => /*#__PURE__*/React.createElement("button", {
     key: key,
     onClick: () => setBatchSubTab(key),
     style: {
@@ -42218,7 +43195,15 @@ function MainApp({
       showToast("Deleted", "error");
     },
     role: role
-  }))), batchSubTab === "oldstock" && /*#__PURE__*/React.createElement(OldStockSection, {
+  }))), batchSubTab === "bom" && canSeeBom && /*#__PURE__*/React.createElement(BOMTab, {
+    role: role,
+    roles: roles,
+    user: user,
+    showToast: showToast,
+    sysProducts: sysProducts,
+    sysPackSizes: sysPackSizes,
+    sysQcParams: sysQcParams
+  }), batchSubTab === "oldstock" && /*#__PURE__*/React.createElement(OldStockSection, {
     role: role,
     user: user,
     showToast: showToast,
@@ -42808,15 +43793,7 @@ function MainApp({
     isAdmin: isAdmin,
     canApprove: hp("shade_approve"),
     canSubmit: hp("shade_submit")
-  })), tab === "bom" && /*#__PURE__*/React.createElement(BOMTab, {
-    role: role,
-    roles: roles,
-    user: user,
-    showToast: showToast,
-    sysProducts: sysProducts,
-    sysPackSizes: sysPackSizes,
-    sysQcParams: sysQcParams
-  }), tab === "tasks" && /*#__PURE__*/React.createElement(TasksTab, {
+  })), tab === "tasks" && /*#__PURE__*/React.createElement(TasksTab, {
     user: user,
     roles: roles,
     showToast: showToast,
