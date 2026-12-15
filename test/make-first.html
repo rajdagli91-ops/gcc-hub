@@ -24713,7 +24713,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 15Dec-B + Make First test 2")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 15Dec-B + Make First test 3")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -31119,7 +31119,8 @@ function MakeFirstTab({
     black: 1,
     putty: 2,
     kpf: 1,
-    grind: 6
+    ball: 5,
+    bead: 5
   };
   const cap = k => cfg.capacity && cfg.capacity[k] !== undefined ? cfg.capacity[k] : CAP_DEF[k];
   const up = s => String(s || "").toUpperCase();
@@ -31131,7 +31132,7 @@ function MakeFirstTab({
     kpf: "KPF mixer (700 kg)"
   };
   // grinding days: black about 70 hours, metal primer 30–40 hours, others within a day
-  const grindDays = name => /PUTTY|PATCH|KPF|VARNISH|LEQUER|LACQUER|CLEAR|ALUMINIUM/.test(up(name)) ? 0 : /BLACK/.test(up(name)) ? 3 : /METAL PRIMER/.test(up(name)) ? 2 : 1;
+  const grindDays = name => /PUTTY|PATCH|KPF|VARNISH|LEQUER|LACQUER|CLEAR|ALUMINIUM/.test(up(name)) ? 0 : /SYN BLACK POPULAR/.test(up(name)) ? 3 : /METAL PRIMER/.test(up(name)) ? 2 : 1;
   const sizeDefault = name => {
     const u = up(name);
     if (/SYN BLACK POPULAR/.test(u)) return 3000;
@@ -31149,6 +31150,8 @@ function MakeFirstTab({
     if (d) return d;
     return Math.min(1000, Math.max(200, Math.ceil(F.net / 100) * 100)); // other products: what's needed, 200–1,000
   };
+  // Black and metal primer grind for days in the 5 ball mills; everything else goes to the bead mills, continuous bead mills and attritor
+  const ballMill = name => /SYN BLACK POPULAR|METAL PRIMER/.test(up(name));
   const groundSet = new Set(runs.filter(r => r.batchNo).map(r => nrm(r.batchNo)));
   const prio = famList.filter(F => F.tier < 3 || F.bs.length > 0);
   const laneUsed = {
@@ -31161,7 +31164,15 @@ function MakeFirstTab({
     grindToday = [],
     issueToday = [],
     waiting = [];
-  let grindUsed = 0;
+  const gUsed = {
+    ball: 0,
+    bead: 0
+  };
+  const gLane = name => ballMill(name) ? "ball" : "bead";
+  const G_NAME = {
+    ball: "ball mill",
+    bead: "bead mill or attritor"
+  };
   // 1. batches already issued
   prio.forEach(F => {
     F.bs.forEach(b => {
@@ -31184,19 +31195,20 @@ function MakeFirstTab({
           b,
           why: "Ground, waiting for a free " + LANE_NAME[lane].toLowerCase()
         });
-      } else if (grindUsed < cap("grind")) {
-        grindUsed++;
+      } else if (gUsed[gLane(F.name)] < cap(gLane(F.name))) {
+        gUsed[gLane(F.name)]++;
         grindToday.push({
           F,
           b,
           gd,
+          mill: G_NAME[gLane(F.name)],
           qty: parseFloat(b.batchSize) || 0,
           unit: b.unit
         });
       } else waiting.push({
         F,
         b,
-        why: "Issued, waiting for a free mill"
+        why: "Issued, waiting for a free " + G_NAME[gLane(F.name)]
       });
     });
   });
@@ -31218,9 +31230,10 @@ function MakeFirstTab({
             makeNow: true
           });
         }
-      } else if (grindUsed < cap("grind")) {
-        grindUsed++;
+      } else if (gUsed[gLane(F.name)] < cap(gLane(F.name))) {
+        gUsed[gLane(F.name)]++;
         issueToday.push({
+          mill: G_NAME[gLane(F.name)],
           F,
           size,
           gd,
@@ -31350,9 +31363,9 @@ function MakeFirstTab({
     makeToday.forEach((m, i) => L.push(i + 1 + ". " + m.F.name + " — batch " + m.b.batchNo + ", " + m.qty + " " + m.unit + " (" + LANE_NAME[m.lane] + ")"));
     issueToday.filter(x => x.makeNow).forEach(x => L.push("• " + x.F.name + " — new batch " + x.size + " " + x.F.unit + " (" + LANE_NAME[x.lane] + ")"));
     L.push("", "GRIND TODAY:");
-    grindToday.forEach((g, i) => L.push(i + 1 + ". " + g.F.name + " — batch " + g.b.batchNo + ", " + g.qty + " " + g.unit + " (ready " + readyDay(g.gd) + ")"));
+    grindToday.forEach((g, i) => L.push(i + 1 + ". " + g.F.name + " — batch " + g.b.batchNo + ", " + g.qty + " " + g.unit + " (" + g.mill + ", ready " + readyDay(g.gd) + ")"));
     L.push("", "ISSUE PRODUCTION SHEETS TODAY:");
-    issueToday.forEach((x, i) => L.push(i + 1 + ". " + x.F.name + " — " + x.size + " " + x.F.unit + (x.makeNow ? " (no grinding, make today)" : " (grind, ready " + readyDay(x.gd) + ")")));
+    issueToday.forEach((x, i) => L.push(i + 1 + ". " + x.F.name + " — " + x.size + " " + x.F.unit + (x.makeNow ? " (no grinding, make today)" : " (" + x.mill + ", ready " + readyDay(x.gd) + ")")));
     return L.join("\n");
   };
   if (view === "today") {
@@ -31378,7 +31391,7 @@ function MakeFirstTab({
       onClick: () => navigator.clipboard && navigator.clipboard.writeText(todayText()).then(() => showToast("Plan copied — paste in WhatsApp ✓"), () => {})
     }, "📋 Copy for WhatsApp")), h("div", {
       style: muted
-    }, "Limited to your machines: ", cap("general"), " stirrers, ", cap("black"), " Syn Black stirrer, ", cap("putty"), " putty mixers, ", cap("kpf"), " KPF mixer, and ", cap("grind"), " new grinding batches a day. Change these in Settings."), nothing && h("div", {
+    }, "Limited to your machines: ", cap("general"), " stirrers, ", cap("black"), " Syn Black stirrer, ", cap("putty"), " putty mixers, ", cap("kpf"), " KPF mixer, ", cap("ball"), " ball mills for Syn Black Popular and metal primer, and ", cap("bead"), " batches a day on the bead mills and attritor. Change these in Settings."), nothing && h("div", {
       style: {
         color: "#4ade80",
         fontSize: "13px",
@@ -31386,11 +31399,11 @@ function MakeFirstTab({
       }
     }, "Nothing urgent — stock and issued batches cover open orders and minimum levels ✓"), sec("1. Make today — mix and pack", "Batches already ground, and products that need no grinding. Most urgent first.", "#ef4444"), makeToday.length + issueToday.filter(x => x.makeNow).length === 0 && h("div", {
       style: muted
-    }, "No ground batch is waiting for mixing."), makeToday.map((m, i) => row("m" + i, i + 1, m.F.name, m.qty + " " + m.unit, "Batch " + m.b.batchNo + " · " + LANE_NAME[m.lane] + " · " + why(m.F), m.F.color)), issueToday.filter(x => x.makeNow).map((x, i) => row("mn" + i, makeToday.length + i + 1, x.F.name, x.size + " " + x.F.unit, "New batch, no grinding · " + LANE_NAME[x.lane] + " · " + why(x.F), x.F.color)), sec("2. Grind today", "Batches already issued but not yet ground. Long grinds start first so they're ready in time.", "#a78bfa"), grindToday.length === 0 && h("div", {
+    }, "No ground batch is waiting for mixing."), makeToday.map((m, i) => row("m" + i, i + 1, m.F.name, m.qty + " " + m.unit, "Batch " + m.b.batchNo + " · " + LANE_NAME[m.lane] + " · " + why(m.F), m.F.color)), issueToday.filter(x => x.makeNow).map((x, i) => row("mn" + i, makeToday.length + i + 1, x.F.name, x.size + " " + x.F.unit, "New batch, no grinding · " + LANE_NAME[x.lane] + " · " + why(x.F), x.F.color)), sec("2. Grind today", "Batches already issued but not yet ground. Syn Black Popular and metal primer take a ball mill for 2–3 days; everything else is ground in the bead mills or attritor within a day.", "#a78bfa"), grindToday.length === 0 && h("div", {
       style: muted
-    }, "No issued batch is waiting for grinding."), grindToday.map((g, i) => row("g" + i, i + 1, g.F.name, g.qty + " " + g.unit, "Batch " + g.b.batchNo + " · ready " + readyDay(g.gd) + (g.gd > 1 ? " (" + (g.gd === 3 ? "about 70 hours" : "30–40 hours") + " in a ball mill)" : "") + " · " + why(g.F), g.F.color)), sec("3. Issue production sheets today", "New batches for what will still be short. Grind them today or tomorrow so they're ready for the next two days.", "#f59e0b"), issueToday.length === 0 && h("div", {
+    }, "No issued batch is waiting for grinding."), grindToday.map((g, i) => row("g" + i, i + 1, g.F.name, g.qty + " " + g.unit, "Batch " + g.b.batchNo + " · " + g.mill + " · ready " + readyDay(g.gd) + (g.gd > 1 ? " (" + (g.gd === 3 ? "about 70 hours" : "30–40 hours") + ")" : "") + " · " + why(g.F), g.F.color)), sec("3. Issue production sheets today", "New batches for what will still be short. Grind them today or tomorrow so they're ready for the next two days.", "#f59e0b"), issueToday.length === 0 && h("div", {
       style: muted
-    }, "No new production sheets needed."), issueToday.map((x, i) => row("i" + i, i + 1, x.F.name, x.size + " " + x.F.unit, (x.makeNow ? "No grinding — make today on the " + LANE_NAME[x.lane].toLowerCase() : "Grind, ready " + readyDay(x.gd)) + " · " + why(x.F), x.F.color)), waiting.length > 0 && sec("Waiting for a free machine", waiting.length + " issued batch" + (waiting.length !== 1 ? "es" : "") + " that don't fit today.", "#64748b"), waiting.map((w, i) => h("div", {
+    }, "No new production sheets needed."), issueToday.map((x, i) => row("i" + i, i + 1, x.F.name, x.size + " " + x.F.unit, (x.makeNow ? "No grinding — make today on the " + LANE_NAME[x.lane].toLowerCase() : "Grind in " + x.mill + ", ready " + readyDay(x.gd)) + " · " + why(x.F), x.F.color)), waiting.length > 0 && sec("Waiting for a free machine", waiting.length + " issued batch" + (waiting.length !== 1 ? "es" : "") + " that don't fit today.", "#64748b"), waiting.map((w, i) => h("div", {
       key: "w" + i,
       style: {
         fontSize: "11.5px",
@@ -31482,7 +31495,7 @@ function MakeFirstTab({
         fontSize: "13px",
         marginBottom: "6px"
       }
-    }, "Machines a day (for Today's plan)"), [["general", "Stirrers (general)"], ["black", "Syn Black stirrer"], ["putty", "Putty mixers (V-Plast, Car Patch)"], ["kpf", "KPF mixer"], ["grind", "New grinding batches a day (all mills)"]].map(([k, l]) => h("div", {
+    }, "Machines a day (for Today's plan)"), [["general", "Stirrers (general)"], ["black", "Syn Black stirrer"], ["putty", "Putty mixers (V-Plast, Car Patch)"], ["kpf", "KPF mixer"], ["ball", "Ball mills (Syn Black Popular, metal primer — 2 to 3 days a batch)"], ["bead", "Bead mill and attritor batches a day (everything else)"]].map(([k, l]) => h("div", {
       key: k,
       style: {
         display: "flex",
