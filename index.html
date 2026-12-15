@@ -24713,7 +24713,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 09Dec-E")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 15Dec-B")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -32798,15 +32798,20 @@ function TallySyncNotice({
 }) {
   const h = React.createElement;
   const [d, setD] = useState(null);
+  const [man, setMan] = useState(null);
   const [open, setOpen] = useState(false);
+  const [openMan, setOpenMan] = useState(false);
   useEffect(() => C("tally_stock").doc(kind === "rm" ? "rmSync" : "fgSync").onSnapshot(x => setD(x.exists ? x.data() : null), () => {}), [kind]);
-  if (!d) return null;
-  const when = d.at ? new Date(d.at).toLocaleString("en-IN", {
+  useEffect(() => kind === "fg" ? C("tally_stock").doc("fgManual").onSnapshot(x => setMan(x.exists ? x.data() : null), () => {}) : undefined, [kind]);
+  const fmtT = iso => iso ? new Date(iso).toLocaleString("en-IN", {
     day: "2-digit",
     month: "short",
-    hour: "2-digit",
-    minute: "2-digit"
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true
   }) : "";
+  if (!d && !man) return null;
+  const when = d ? fmtT(d.at) : "";
   const box = {
     background: "#0c1a2e",
     border: "1px solid #1e3a5f",
@@ -32826,28 +32831,43 @@ function TallySyncNotice({
   }, arr.map((x, i) => h("div", {
     key: i
   }, x)));
-  const toggle = label => h("span", {
-    onClick: () => setOpen(!open),
+  const toggle = (label, isOpen, set) => h("span", {
+    onClick: () => set(!isOpen),
     style: {
       marginLeft: "10px",
       color: "#60a5fa",
       cursor: "pointer"
     }
-  }, open ? "hide" : label);
+  }, isOpen ? "hide" : label);
   if (kind === "rm") return h("div", {
     style: box
   }, "🔄 Tally sync ", when, ": ", h("b", {
     style: {
       color: "#4ade80"
     }
-  }, d.changed || 0, " updated"), " · ", d.same || 0, " already matched · ", d.unmatched || 0, " not found in Tally · ", d.unitSkipped || 0, " skipped (unit differs)", (d.unmatched || 0) + (d.unitSkipped || 0) > 0 && toggle("show which"), open && list([...(d.unmatchedNames || []).map(n => "Not found in Tally: " + n), ...(d.unitSkippedNames || []).map(n => "Unit differs: " + n)], "#fbbf24"));
+  }, d.changed || 0, " updated"), " · ", d.same || 0, " already matched · ", d.unmatched || 0, " not found in Tally · ", d.unitSkipped || 0, " skipped (unit differs)", (d.unmatched || 0) + (d.unitSkipped || 0) > 0 && toggle("show which", open, setOpen), open && list([...(d.unmatchedNames || []).map(n => "Not found in Tally: " + n), ...(d.unitSkippedNames || []).map(n => "Unit differs: " + n)], "#fbbf24"));
+  const newest = d && man ? d.at > man.at ? "auto" : "manual" : d ? "auto" : "manual";
   return h("div", {
     style: box
-  }, "🔄 Tally sync ", when, ": ", h("b", {
+  }, h("div", {
+    style: {
+      fontWeight: "700",
+      color: "#cbd5e1",
+      marginBottom: "4px"
+    }
+  }, "Stock last updated: ", fmtT(newest === "auto" ? d.at : man.at), " (", newest === "auto" ? "Tally auto-sync" : "closing-stock file upload", ")"), d && h("div", null, "🔄 Tally auto-sync ", when, ": ", h("b", {
     style: {
       color: "#4ade80"
     }
-  }, d.changed || 0, " products updated"), " · ", d.same || 0, " already matched · ", d.unmatched || 0, " with stock in the Hub but not found in Tally", (d.unmatched || 0) > 0 && toggle("show which"), open && list((d.unmatchedNames || []).map(n => "Not found in Tally: " + n), "#fbbf24"));
+  }, d.changed || 0, " products updated"), " · ", d.same || 0, " already matched · ", d.unmatched || 0, " with stock in the Hub but not found in Tally", d.catalogue ? " · " + (d.notInTally || 0) + " of " + d.catalogue + " catalogue products have no matching name in Tally" : "", (d.notInTally || 0) + (d.unmatched || 0) > 0 && toggle("show which", open, setOpen), open && list([...(d.unmatchedNames || []).map(n => "Has stock in Hub, not found in Tally: " + n), ...(d.notInTallyNames || []).map(n => "No match in Tally: " + n)], "#fbbf24")), man && h("div", {
+    style: {
+      marginTop: "4px"
+    }
+  }, "📤 File upload ", fmtT(man.at), man.by ? " by " + man.by : "", " (", man.fileName, "): ", h("b", {
+    style: {
+      color: man.updated ? "#4ade80" : "#f87171"
+    }
+  }, man.updated, " products updated"), " · ", man.readRows, " rows with stock read · ", man.notFound, " not found in your catalogue", man.notFound > 0 && toggle("show which", openMan, setOpenMan), openMan && list((man.notFoundNames || []).map(n => "Not in catalogue: " + n), "#fbbf24")));
 }
 function FGStockTab({
   role,
@@ -32867,6 +32887,7 @@ function FGStockTab({
   const [stockActionForm, setStockActionForm] = useState(null);
   const [saving, setSaving] = useState(false);
   const [importStatus, setImportStatus] = useState(null);
+  const [cbBusy, setCbBusy] = useState("");
   const [editProduct, setEditProduct] = useState(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [addForm, setAddForm] = useState({
@@ -33187,19 +33208,22 @@ function FGStockTab({
 
   // ── Import closing balance from Tally Excel ──
   const importClosingBalance = async file => {
+    setCbBusy("Reading " + file.name + " …");
+    showToast("Reading " + file.name + " …");
     try {
-      await loadXLSX();
-    } catch (e) {
-      showToast("Could not load Excel library", "error");
-      return;
-    }
-    const XLSX = window.XLSX;
-    const data = await new Promise(r => {
-      const fr = new FileReader();
-      fr.onload = e => r(e.target.result);
-      fr.readAsArrayBuffer(file);
-    });
-    try {
+      try {
+        await loadXLSX();
+      } catch (e) {
+        showToast("Could not load the Excel reader — check the internet connection and try again", "error");
+        return;
+      }
+      const XLSX = window.XLSX;
+      const data = await new Promise((res, rej) => {
+        const fr = new FileReader();
+        fr.onload = e => res(e.target.result);
+        fr.onerror = () => rej(new Error("Could not read the file"));
+        fr.readAsArrayBuffer(file);
+      });
       const wb = XLSX.read(data, {
         type: "array"
       });
@@ -33207,58 +33231,107 @@ function FGStockTab({
       const rows = XLSX.utils.sheet_to_json(ws, {
         header: 1
       });
-      let updated = 0,
+      let zeroRows = 0,
+        readRows = 0,
         notFound = [];
+      // "8.000 TIN = 32.000 Ltr" → 8 tins;  "77 Ltr = 308 TIN" → 308 tins;  plain numbers stay as they are
+      const qtyOf = v => {
+        if (typeof v === "number") return v;
+        const t = String(v == null ? "" : v);
+        const tin = /(-?\d[\d,]*\.?\d*)\s*(?:tins?|nos|pcs|cans?)\b/i.exec(t);
+        if (tin) return parseFloat(tin[1].replace(/,/g, "")) || 0;
+        const m = /-?\d[\d,]*\.?\d*/.exec(t);
+        return m ? parseFloat(m[0].replace(/,/g, "")) || 0 : 0;
+      };
       const headerRow = rows.findIndex(r => r.some(c => String(c || "").toLowerCase().includes("particulars") || String(c || "").toLowerCase().includes("closing")));
       const dataRows = headerRow >= 0 ? rows.slice(headerRow + 1) : rows.slice(1);
+      // 1) work out what to write (nothing is written yet)
+      const plan = new Map(); // product id → {prod, qty}
       for (const row of dataRows) {
         const name = String(row[0] || "").trim();
         if (!name || name.toLowerCase().includes("total") || name.toLowerCase().includes("grand")) continue;
-        const qty = parseFloat(String(row[1] || row[2] || "0").replace(/[^\d.-]/g, "")) || 0;
-        if (qty <= 0) continue;
+        const qty = qtyOf(row[1] != null && row[1] !== "" ? row[1] : row[2]);
+        if (qty <= 0) {
+          zeroRows++;
+          continue;
+        }
+        readRows++;
         const prod = bestFgMatch(fgProducts, name);
         if (!prod) {
           notFound.push(name);
           continue;
         }
-        const tpc = prod.tinsPerCarton || 1;
-        const cartons = Math.floor(qty / tpc);
-        const looseTins = qty % tpc;
-        const existing = fgStock.filter(s => normalize(s.productName || "") === normalize(prod.name));
-        for (const e of existing) await C("fg_stock_v2").doc(e.id).delete();
-        await C("fg_stock_v2").add({
-          productName: prod.name,
-          cartons,
-          looseTins,
-          totalQty: qty,
-          unit: prod.unit || "L",
-          tinsPerCarton: tpc,
-          sizePerTin: prod.size || 0,
-          _createdAt: ts(),
-          lastModifiedAt: ts(),
-          lastModifiedBy: user?.email,
-          cell: "CLOSING_BALANCE",
-          importedFrom: "Tally"
+        plan.set(prod.id, {
+          prod,
+          qty
         });
-        await C("fg_transactions").add({
-          productName: prod.name,
-          type: "closing_balance_import",
-          cartons,
-          looseTins,
-          totalQty: qty,
-          unit: prod.unit || "L",
-          tinsPerCarton: tpc,
-          sizePerTin: prod.size || 0,
-          date: today(),
-          by: user?.email,
-          _createdAt: ts()
-        });
-        updated++;
       }
-      showToast(`Closing balance imported: ${updated} products updated${notFound.length > 0 ? `, ${notFound.length} not found in catalogue` : ""} ✓`);
-      if (notFound.length > 0) console.log("Not found in FG catalogue:", notFound);
+      const items = [...plan.values()];
+      if (items.length === 0) {
+        showToast(`Nothing updated — ${readRows} rows with stock were read, but none matched your FG catalogue${notFound[0] ? " (e.g. " + notFound.slice(0, 3).join(", ") + ")" : ""}. Check that the first column holds product names.`, "error");
+      } else {
+        // 2) write in batches — much faster than one product at a time, and shows progress
+        let done = 0;
+        for (let i = 0; i < items.length; i += 100) {
+          const batch = db.batch();
+          for (const {
+            prod,
+            qty
+          } of items.slice(i, i + 100)) {
+            const tpc = prod.tinsPerCarton || 1;
+            const cartons = Math.floor(qty / tpc);
+            const looseTins = qty % tpc;
+            fgStock.filter(x => normalize(x.productName || "") === normalize(prod.name)).forEach(x => batch.delete(C("fg_stock_v2").doc(x.id)));
+            batch.set(C("fg_stock_v2").doc(), {
+              productName: prod.name,
+              cartons,
+              looseTins,
+              totalQty: qty,
+              unit: prod.unit || "L",
+              tinsPerCarton: tpc,
+              sizePerTin: prod.size || 0,
+              _createdAt: ts(),
+              lastModifiedAt: ts(),
+              lastModifiedBy: user?.email || "",
+              cell: "CLOSING_BALANCE",
+              importedFrom: "Tally"
+            });
+            batch.set(C("fg_transactions").doc(), {
+              productName: prod.name,
+              type: "closing_balance_import",
+              cartons,
+              looseTins,
+              totalQty: qty,
+              unit: prod.unit || "L",
+              tinsPerCarton: tpc,
+              sizePerTin: prod.size || 0,
+              date: today(),
+              by: user?.email || "",
+              _createdAt: ts()
+            });
+          }
+          await batch.commit();
+          done = Math.min(items.length, i + 100);
+          setCbBusy("Saving… " + done + " of " + items.length + " products");
+        }
+        try {
+          await C("tally_stock").doc("fgManual").set({
+            at: new Date().toISOString(),
+            by: user?.email || "",
+            fileName: file.name,
+            updated: items.length,
+            readRows,
+            zeroRows,
+            notFound: notFound.length,
+            notFoundNames: notFound.slice(0, 80)
+          });
+        } catch (e) {}
+        showToast(`Closing balance imported: ${items.length} products updated${notFound.length > 0 ? `, ${notFound.length} not found in catalogue` : ""} ✓`);
+      }
     } catch (err) {
       showToast("Import error: " + err.message, "error");
+    } finally {
+      setCbBusy("");
     }
   };
 
@@ -34249,7 +34322,14 @@ function FGStockTab({
         e.target.value = "";
       }
     }
-  })))));
+  })), cbBusy && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: "10px",
+      fontSize: "12.5px",
+      color: "#fbbf24",
+      fontWeight: "700"
+    }
+  }, "⏳ ", cbBusy))));
 }
 function RawMaterialStockTab({
   role,
