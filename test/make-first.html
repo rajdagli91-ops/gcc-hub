@@ -24713,7 +24713,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 15Dec-B + Make First test")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 15Dec-B + Make First test 2")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -30755,7 +30755,8 @@ function OrdersTab({
   }));
 }
 // ═══════════════════════════════════════════════════════
-// MAKE FIRST — production priority list (build 15Dec-A)
+// MAKE FIRST — production priority list and daily plan (build 15Dec-C)
+// Thinner is left out: it is made every day as routine.
 // For every product it works out what must be made, and how soon:
 //   1. stock needed for the next own-vehicle route or a transporter order (soonest first)
 //   2. stock below the minimum level
@@ -30801,9 +30802,12 @@ function MakeFirstTab({
   const [cfg, setCfg] = useState({
     routeDays: {},
     minStock: {},
-    links: {}
+    links: {},
+    capacity: {},
+    batchSize: {}
   });
-  const [view, setView] = useState("make"); // make | vehicle | settings
+  const [view, setView] = useState("today"); // today | make | vehicle | settings
+  const [runs, setRuns] = useState([]);
   const [open, setOpen] = useState({});
   const [q, setQ] = useState("");
   const [editMin, setEditMin] = useState({});
@@ -30822,14 +30826,18 @@ function MakeFirstTab({
       setCfg({
         routeDays: x.routeDays || {},
         minStock: x.minStock || {},
-        links: x.links || {}
+        links: x.links || {},
+        capacity: x.capacity || {},
+        batchSize: x.batchSize || {}
       });
     }, () => {});
+    const u5 = C("grinding_runs").where("date", ">=", new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10)).onSnapshot(s => setRuns(s.docs.map(d => d.data())), () => {});
     return () => {
       u1();
       u2();
       u3();
       u4();
+      u5();
     };
   }, []);
   const saveCfg = async (field, key, value) => {
@@ -30918,7 +30926,7 @@ function MakeFirstTab({
   orders.forEach(o => {
     (o.items || []).forEach(it => {
       const k = nrm(it.name);
-      if (!k) return;
+      if (!k || k.includes("thinner")) return;
       const bal = it.status !== "Dispatched" ? parseFloat(it.balanceQty) || 0 : 0;
       // dispatched in the app but not yet invoiced is still counted in Tally's stock
       const inDisp = !it.dispatchConfirmed && (parseFloat(it.dispatchedQty) || 0) > 0 && it.lastDispatchedAt ? parseFloat(it.dispatchedQty) || 0 : 0;
@@ -30943,7 +30951,7 @@ function MakeFirstTab({
   });
   // items below minimum with no open order still need making
   Object.keys(MF_DEFAULT_MIN).concat(Object.keys(cfg.minStock)).forEach(k => {
-    if (!items[k] && stockMap[k] && minFor(k) > 0) items[k] = {
+    if (!k.includes("thinner") && !items[k] && stockMap[k] && minFor(k) > 0) items[k] = {
       k,
       name: stockMap[k].n,
       lines: [],
@@ -31103,6 +31111,127 @@ function MakeFirstTab({
     w.print();
   };
 
+
+  // ═══ TODAY'S PLAN ═══
+  // Machines (editable in Settings). Defaults from GCC, Dec 2026.
+  const CAP_DEF = {
+    general: 4,
+    black: 1,
+    putty: 2,
+    kpf: 1,
+    grind: 6
+  };
+  const cap = k => cfg.capacity && cfg.capacity[k] !== undefined ? cfg.capacity[k] : CAP_DEF[k];
+  const up = s => String(s || "").toUpperCase();
+  const laneOf = name => /POLYSTER PUTTY|POLYESTER PUTTY|V-PLAST|VEE-PLAST|CAR PATCH/.test(up(name)) ? "putty" : /KPF/.test(up(name)) ? "kpf" : /SYN BLACK POPULAR/.test(up(name)) ? "black" : "general";
+  const LANE_NAME = {
+    general: "Stirrer",
+    black: "Syn Black stirrer (3,000 L)",
+    putty: "Putty mixer (1,000 kg)",
+    kpf: "KPF mixer (700 kg)"
+  };
+  // grinding days: black about 70 hours, metal primer 30–40 hours, others within a day
+  const grindDays = name => /PUTTY|PATCH|KPF|VARNISH|LEQUER|LACQUER|CLEAR|ALUMINIUM/.test(up(name)) ? 0 : /BLACK/.test(up(name)) ? 3 : /METAL PRIMER/.test(up(name)) ? 2 : 1;
+  const sizeDefault = name => {
+    const u = up(name);
+    if (/SYN BLACK POPULAR/.test(u)) return 3000;
+    if (/POLYSTER PUTTY|POLYESTER PUTTY|V-PLAST|CAR PATCH/.test(u)) return 1000;
+    if (/KPF/.test(u)) return 700;
+    if (/ZINC PRIMER/.test(u)) return 1200;
+    if (/GOLDEN YELLOW|PHIROZA|FIROZA|DEEP ORANGE|UNIVERSAL PRIMER|METAL PRIMER|OIL PRIMER BROWN/.test(u)) return 1000;
+    if (/^H ?M\b|HAMMER/.test(u)) return 400;
+    if (/\bPU\b|\bNC\b|PREMIUM|SUPERFAST|EPOXY/.test(u)) return 300;
+    return null;
+  };
+  const sizeOf = F => {
+    if (cfg.batchSize && (cfg.batchSize || {})[F.fk]) return (cfg.batchSize || {})[F.fk];
+    const d = sizeDefault(F.name);
+    if (d) return d;
+    return Math.min(1000, Math.max(200, Math.ceil(F.net / 100) * 100)); // other products: what's needed, 200–1,000
+  };
+  const groundSet = new Set(runs.filter(r => r.batchNo).map(r => nrm(r.batchNo)));
+  const prio = famList.filter(F => F.tier < 3 || F.bs.length > 0);
+  const laneUsed = {
+    general: 0,
+    black: 0,
+    putty: 0,
+    kpf: 0
+  };
+  const makeToday = [],
+    grindToday = [],
+    issueToday = [],
+    waiting = [];
+  let grindUsed = 0;
+  // 1. batches already issued
+  prio.forEach(F => {
+    F.bs.forEach(b => {
+      if (b.status === "QC Pending" || b.status === "QC Pass") return; // already mixed
+      const gd = grindDays(F.name);
+      const ground = gd === 0 || groundSet.has(nrm(b.batchNo));
+      const lane = laneOf(F.name);
+      if (ground) {
+        if (laneUsed[lane] < cap(lane)) {
+          laneUsed[lane]++;
+          makeToday.push({
+            F,
+            b,
+            lane,
+            qty: parseFloat(b.batchSize) || 0,
+            unit: b.unit
+          });
+        } else waiting.push({
+          F,
+          b,
+          why: "Ground, waiting for a free " + LANE_NAME[lane].toLowerCase()
+        });
+      } else if (grindUsed < cap("grind")) {
+        grindUsed++;
+        grindToday.push({
+          F,
+          b,
+          gd,
+          qty: parseFloat(b.batchSize) || 0,
+          unit: b.unit
+        });
+      } else waiting.push({
+        F,
+        b,
+        why: "Issued, waiting for a free mill"
+      });
+    });
+  });
+  // 2. new production sheets for what is still short, most urgent first
+  prio.filter(F => F.net > 0.0001).forEach(F => {
+    const size = sizeOf(F);
+    const n = Math.min(2, Math.max(1, Math.ceil(F.net / size)));
+    const gd = grindDays(F.name);
+    const lane = laneOf(F.name);
+    for (let i = 0; i < n; i++) {
+      if (gd === 0) {
+        if (laneUsed[lane] < cap(lane)) {
+          laneUsed[lane]++;
+          issueToday.push({
+            F,
+            size,
+            gd,
+            lane,
+            makeNow: true
+          });
+        }
+      } else if (grindUsed < cap("grind")) {
+        grindUsed++;
+        issueToday.push({
+          F,
+          size,
+          gd,
+          lane,
+          makeNow: false
+        });
+      }
+    }
+  });
+  const readyDay = gd => fmtDate(addDays(todayStr, gd));
+
   // ── UI ──
   const card = {
     background: "#0f172a",
@@ -31141,7 +31270,7 @@ function MakeFirstTab({
     }
   }, "🎯 Make First"), h("div", {
     style: muted
-  }, "What production should make first, from open orders, Tally stock, minimum stock and batches already issued. ", snap ? "Stock as of " + new Date(snap.uploadedAt).toLocaleString("en-IN") + "." : "No Tally stock loaded yet — every item is treated as zero stock."), staleHrs !== null && staleHrs > 30 && h("div", {
+  }, "What production should make first, from open orders, Tally stock, minimum stock and batches already issued. Thinner is left out, as it is made every day. ", snap ? "Stock as of " + new Date(snap.uploadedAt).toLocaleString("en-IN") + "." : "No Tally stock loaded yet — every item is treated as zero stock."), staleHrs !== null && staleHrs > 30 && h("div", {
     style: {
       color: "#fbbf24",
       fontSize: "11.5px",
@@ -31155,15 +31284,121 @@ function MakeFirstTab({
       marginTop: "10px"
     }
   }, h("button", {
+    style: btn(view === "today"),
+    onClick: () => setView("today")
+  }, "📅 Today's plan"), h("button", {
     style: btn(view === "make"),
     onClick: () => setView("make")
-  }, "🏭 Production order"), h("button", {
+  }, "🏭 Full priority list"), h("button", {
     style: btn(view === "vehicle"),
     onClick: () => setView("vehicle")
   }, "🚚 By vehicle"), h("button", {
     style: btn(view === "settings"),
     onClick: () => setView("settings")
-  }, "⚙ Route days & minimum stock")));
+  }, "⚙ Settings")));
+  const sec = (title, note, color) => h("div", {
+    style: {
+      margin: "14px 0 6px"
+    }
+  }, h("div", {
+    style: {
+      color: color,
+      fontWeight: "700",
+      fontSize: "14px"
+    }
+  }, title), h("div", {
+    style: muted
+  }, note));
+  const why = F => [F.tierLabel, F.needBy ? "needed " + fmtDate(F.needBy) + " · " + F.firstShort.route : "stock top-up", F.customers > 0 ? F.customers + " customer" + (F.customers !== 1 ? "s" : "") + " waiting" : null].filter(Boolean).join(" · ");
+  const row = (key, n, title, right, sub, color) => h("div", {
+    key,
+    style: {
+      ...card,
+      borderLeft: "4px solid " + color,
+      padding: "8px 12px"
+    }
+  }, h("div", {
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      gap: "8px",
+      alignItems: "baseline"
+    }
+  }, h("span", {
+    style: {
+      color: "#f1f5f9",
+      fontWeight: "700",
+      fontSize: "13px",
+      minWidth: 0
+    }
+  }, n, ". ", title), h("span", {
+    style: {
+      color: "#fcd34d",
+      fontWeight: "700",
+      fontSize: "12.5px",
+      flexShrink: 0
+    }
+  }, right)), h("div", {
+    style: {
+      fontSize: "11.5px",
+      color: "#94a3b8",
+      marginTop: "3px"
+    }
+  }, sub));
+  const todayText = () => {
+    const L = ["PRODUCTION PLAN — " + fmtDate(todayStr), "", "MAKE TODAY (mix & pack):"];
+    makeToday.forEach((m, i) => L.push(i + 1 + ". " + m.F.name + " — batch " + m.b.batchNo + ", " + m.qty + " " + m.unit + " (" + LANE_NAME[m.lane] + ")"));
+    issueToday.filter(x => x.makeNow).forEach(x => L.push("• " + x.F.name + " — new batch " + x.size + " " + x.F.unit + " (" + LANE_NAME[x.lane] + ")"));
+    L.push("", "GRIND TODAY:");
+    grindToday.forEach((g, i) => L.push(i + 1 + ". " + g.F.name + " — batch " + g.b.batchNo + ", " + g.qty + " " + g.unit + " (ready " + readyDay(g.gd) + ")"));
+    L.push("", "ISSUE PRODUCTION SHEETS TODAY:");
+    issueToday.forEach((x, i) => L.push(i + 1 + ". " + x.F.name + " — " + x.size + " " + x.F.unit + (x.makeNow ? " (no grinding, make today)" : " (grind, ready " + readyDay(x.gd) + ")")));
+    return L.join("\n");
+  };
+  if (view === "today") {
+    const nothing = makeToday.length + grindToday.length + issueToday.length === 0;
+    return h("div", null, header, h("div", {
+      style: {
+        display: "flex",
+        gap: "6px",
+        flexWrap: "wrap",
+        marginBottom: "6px"
+      }
+    }, h("button", {
+      style: btn(false),
+      onClick: () => {
+        const w = window.open("", "_blank");
+        if (!w) return;
+        w.document.write("<html><head><title>Production plan</title><style>body{font-family:Arial;padding:16px;font-size:13px;white-space:pre-wrap}</style></head><body>" + todayText().replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</body></html>");
+        w.document.close();
+        w.print();
+      }
+    }, "🖨 Print plan"), h("button", {
+      style: btn(false),
+      onClick: () => navigator.clipboard && navigator.clipboard.writeText(todayText()).then(() => showToast("Plan copied — paste in WhatsApp ✓"), () => {})
+    }, "📋 Copy for WhatsApp")), h("div", {
+      style: muted
+    }, "Limited to your machines: ", cap("general"), " stirrers, ", cap("black"), " Syn Black stirrer, ", cap("putty"), " putty mixers, ", cap("kpf"), " KPF mixer, and ", cap("grind"), " new grinding batches a day. Change these in Settings."), nothing && h("div", {
+      style: {
+        color: "#4ade80",
+        fontSize: "13px",
+        marginTop: "12px"
+      }
+    }, "Nothing urgent — stock and issued batches cover open orders and minimum levels ✓"), sec("1. Make today — mix and pack", "Batches already ground, and products that need no grinding. Most urgent first.", "#ef4444"), makeToday.length + issueToday.filter(x => x.makeNow).length === 0 && h("div", {
+      style: muted
+    }, "No ground batch is waiting for mixing."), makeToday.map((m, i) => row("m" + i, i + 1, m.F.name, m.qty + " " + m.unit, "Batch " + m.b.batchNo + " · " + LANE_NAME[m.lane] + " · " + why(m.F), m.F.color)), issueToday.filter(x => x.makeNow).map((x, i) => row("mn" + i, makeToday.length + i + 1, x.F.name, x.size + " " + x.F.unit, "New batch, no grinding · " + LANE_NAME[x.lane] + " · " + why(x.F), x.F.color)), sec("2. Grind today", "Batches already issued but not yet ground. Long grinds start first so they're ready in time.", "#a78bfa"), grindToday.length === 0 && h("div", {
+      style: muted
+    }, "No issued batch is waiting for grinding."), grindToday.map((g, i) => row("g" + i, i + 1, g.F.name, g.qty + " " + g.unit, "Batch " + g.b.batchNo + " · ready " + readyDay(g.gd) + (g.gd > 1 ? " (" + (g.gd === 3 ? "about 70 hours" : "30–40 hours") + " in a ball mill)" : "") + " · " + why(g.F), g.F.color)), sec("3. Issue production sheets today", "New batches for what will still be short. Grind them today or tomorrow so they're ready for the next two days.", "#f59e0b"), issueToday.length === 0 && h("div", {
+      style: muted
+    }, "No new production sheets needed."), issueToday.map((x, i) => row("i" + i, i + 1, x.F.name, x.size + " " + x.F.unit, (x.makeNow ? "No grinding — make today on the " + LANE_NAME[x.lane].toLowerCase() : "Grind, ready " + readyDay(x.gd)) + " · " + why(x.F), x.F.color)), waiting.length > 0 && sec("Waiting for a free machine", waiting.length + " issued batch" + (waiting.length !== 1 ? "es" : "") + " that don't fit today.", "#64748b"), waiting.map((w, i) => h("div", {
+      key: "w" + i,
+      style: {
+        fontSize: "11.5px",
+        color: "#94a3b8",
+        padding: "2px 0"
+      }
+    }, w.F.name, " · batch ", w.b.batchNo, " · ", w.why)));
+  }
   if (view === "vehicle") return h("div", null, header, h("div", {
     style: {
       ...muted,
@@ -31239,6 +31474,102 @@ function MakeFirstTab({
     const nameOf = k => stockMap[k] && stockMap[k].n || items[k] && items[k].name || k;
     const minAdd = Object.values(items).filter(it => !minKeys.includes(it.k)).sort((a, b) => a.name.localeCompare(b.name));
     return h("div", null, header, h("div", {
+      style: card
+    }, h("div", {
+      style: {
+        color: "#f1f5f9",
+        fontWeight: "700",
+        fontSize: "13px",
+        marginBottom: "6px"
+      }
+    }, "Machines a day (for Today's plan)"), [["general", "Stirrers (general)"], ["black", "Syn Black stirrer"], ["putty", "Putty mixers (V-Plast, Car Patch)"], ["kpf", "KPF mixer"], ["grind", "New grinding batches a day (all mills)"]].map(([k, l]) => h("div", {
+      key: k,
+      style: {
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        padding: "4px 0",
+        borderTop: "1px solid #1e293b",
+        gap: "8px"
+      }
+    }, h("span", {
+      style: {
+        color: "#cbd5e1",
+        fontSize: "12px"
+      }
+    }, l), h("input", {
+      type: "number",
+      min: 0,
+      disabled: !canManage,
+      defaultValue: cap(k),
+      key: k + cap(k),
+      onBlur: e => {
+        const v = parseInt(e.target.value);
+        if (!isNaN(v) && v !== cap(k)) saveCfg("capacity", k, Math.max(0, v));
+      },
+      style: {
+        width: "70px",
+        background: "#1e293b",
+        color: "#f1f5f9",
+        border: "1px solid #334155",
+        borderRadius: "6px",
+        padding: "4px 6px",
+        fontSize: "12px",
+        textAlign: "right"
+      }
+    })))), h("div", {
+      style: card
+    }, h("div", {
+      style: {
+        color: "#f1f5f9",
+        fontWeight: "700",
+        fontSize: "13px",
+        marginBottom: "6px"
+      }
+    }, "Batch size (L or kg)"), h("div", {
+      style: {
+        ...muted,
+        marginBottom: "8px"
+      }
+    }, "Usual size for each product on the list. Products without a set size use what is needed, between 200 and 1,000."), famList.map(F => h("div", {
+      key: F.fk,
+      style: {
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        padding: "4px 0",
+        borderTop: "1px solid #1e293b",
+        gap: "8px"
+      }
+    }, h("span", {
+      style: {
+        color: "#cbd5e1",
+        fontSize: "12px",
+        minWidth: 0
+      }
+    }, F.name), h("input", {
+      type: "number",
+      min: 0,
+      disabled: !canManage,
+      defaultValue: (cfg.batchSize || {})[F.fk] || sizeDefault(F.name) || "",
+      placeholder: "As needed",
+      key: F.fk + ((cfg.batchSize || {})[F.fk] || ""),
+      onBlur: e => {
+        const v = parseFloat(e.target.value);
+        const cur = (cfg.batchSize || {})[F.fk] || sizeDefault(F.name) || null;
+        if (e.target.value === "" && (cfg.batchSize || {})[F.fk]) saveCfg("batchSize", F.fk, null);else if (!isNaN(v) && v > 0 && v !== cur) saveCfg("batchSize", F.fk, v);
+      },
+      style: {
+        width: "80px",
+        background: "#1e293b",
+        color: "#f1f5f9",
+        border: "1px solid #334155",
+        borderRadius: "6px",
+        padding: "4px 6px",
+        fontSize: "12px",
+        textAlign: "right"
+      }
+    })))), h("div", {
       style: card
     }, h("div", {
       style: {
