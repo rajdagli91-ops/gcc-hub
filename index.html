@@ -631,6 +631,16 @@ const PERMISSION_GROUPS = [{
     l: "Respond / close complaints"
   }]
 }, {
+  key: "incidents",
+  label: "🚨 Incident reports",
+  perms: [{
+    k: "incident_view",
+    l: "View all incident reports + year summary per employee"
+  }, {
+    k: "incident_add",
+    l: "Add incident reports (sees only own entries)"
+  }]
+}, {
   key: "leakage",
   label: "💧 Leakage",
   perms: [{
@@ -774,7 +784,7 @@ const labelFromPerms = perms => {
 // check permissions when a user has no custom overrides saved, and to pre-fill / offer quick
 // presets in the Users admin panel, so both stay in sync automatically.
 const ROLE_DEFAULT_PERMS = {
-  admin: ["batches_view", "batches_issue", "batches_qc", "complaints_view_all", "complaints_add", "complaints_respond", "leakage_view_all", "leakage_add", "leakage_respond", "rd_view", "rd_edit", "calc_tools", "shade_submit", "shade_approve", "bom_view", "bom_edit", "tasks_own", "tasks_assign", "stock_view", "stock_consume", "stock_manage", "stock_tomake", "grinding_view", "grinding_add", "grinding_manage", "testimonials", "settings_products", "settings_advanced"],
+  admin: ["batches_view", "batches_issue", "batches_qc", "complaints_view_all", "complaints_add", "complaints_respond", "leakage_view_all", "leakage_add", "leakage_respond", "incident_view", "incident_add", "rd_view", "rd_edit", "calc_tools", "shade_submit", "shade_approve", "bom_view", "bom_edit", "tasks_own", "tasks_assign", "stock_view", "stock_consume", "stock_manage", "stock_tomake", "grinding_view", "grinding_add", "grinding_manage", "testimonials", "settings_products", "settings_advanced"],
   issuer: ["batches_view", "batches_issue", "bom_view", "bom_edit", "complaints_view_all", "leakage_view_all", "leakage_add", "tasks_own", "stock_view", "stock_consume", "stock_tomake", "settings_products", "calc_tools", "shade_approve", "enquiries_dispatch"],
   qc: ["batches_view", "batches_qc", "rd_view", "rd_edit", "calc_tools", "shade_submit", "complaints_view_all", "complaints_respond", "tasks_own", "stock_tomake", "grinding_view", "grinding_add", "settings_advanced"],
   sales: ["complaints_add", "complaints_view_all", "leakage_add", "tasks_own", "testimonials", "enquiries_update"],
@@ -24713,7 +24723,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 15Dec-B")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 18Dec-A")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -31351,6 +31361,889 @@ function ToManufactureTab({
 }
 
 // ── Grinding log: one entry per grinding run, filled in by the supervisor at shift end ──
+function IncidentTab({
+  user,
+  showToast,
+  isAdmin,
+  canViewAll,
+  canAdd
+}) {
+  const h = React.createElement;
+  const DEF_TYPES = ["Theft / stolen on road", "Leakage in factory (filling / handling)", "Material not dispatched (invoice made)", "Wrong material dispatched", "Damage in transit", "Other"];
+  const ROLES = [{
+    k: "responsible",
+    l: "Responsible",
+    c: "#f87171"
+  }, {
+    k: "involved",
+    l: "Involved",
+    c: "#fbbf24"
+  }, {
+    k: "notfault",
+    l: "Not at fault",
+    c: "#4ade80"
+  }];
+  const roleOf = k => ROLES.find(r => r.k === k) || ROLES[1];
+  const fyOf = d => {
+    const y = parseInt(String(d || "").slice(0, 4)),
+      m = parseInt(String(d || "").slice(5, 7));
+    if (!y) return 0;
+    return m >= 4 ? y : y - 1;
+  };
+  const fyLabel = fy => fy ? fy + "-" + String(fy + 1).slice(2) : "—";
+  const [cfg, setCfg] = useState({
+    employees: [],
+    types: DEF_TYPES
+  });
+  const [items, setItems] = useState([]);
+  const [view, setView] = useState("log"); // log | summary | setup
+  const [fy, setFy] = useState(fyOf(new Date().toISOString().slice(0, 10)));
+  const [typeF, setTypeF] = useState("");
+  const [empF, setEmpF] = useState("");
+  const [openId, setOpenId] = useState(null);
+  const [form, setForm] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [pick, setPick] = useState({
+    name: "",
+    role: "responsible"
+  });
+  const [newEmp, setNewEmp] = useState("");
+  const [newType, setNewType] = useState("");
+  useEffect(() => {
+    return C("incident_config").doc("main").onSnapshot(d => {
+      if (d.exists) {
+        const x = d.data();
+        setCfg({
+          employees: Array.isArray(x.employees) ? x.employees : [],
+          types: Array.isArray(x.types) && x.types.length ? x.types : DEF_TYPES
+        });
+      }
+    }, () => {});
+  }, []);
+  useEffect(() => {
+    const q = canViewAll ? C("incident_reports") : C("incident_reports").where("addedBy", "==", user.email);
+    return q.onSnapshot(s => setItems(s.docs.map(d => ({
+      id: d.id,
+      ...d.data()
+    }))), e => showToast("Could not read incident reports: " + e.message, "error"));
+  }, [canViewAll]);
+  const saveCfg = async next => {
+    setCfg(next);
+    try {
+      await C("incident_config").doc("main").set({
+        ...next,
+        by: user.email,
+        at: new Date().toISOString()
+      });
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+  };
+  const nrm = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const allEmployees = [...new Set([...cfg.employees, ...items.flatMap(i => (i.employees || []).map(e => e.name))].filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const fyList = [...new Set([fyOf(new Date().toISOString().slice(0, 10)), ...items.map(i => fyOf(i.date))].filter(Boolean))].sort((a, b) => b - a);
+  const shown = items.filter(i => (fy === 0 || fyOf(i.date) === fy) && (!typeF || i.type === typeF) && (!empF || (i.employees || []).some(e => e.name === empF))).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const fmtD = d => d ? new Date(d + "T12:00:00").toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric"
+  }) : "";
+  const qtyStr = i => i.qty ? i.qty + " " + (i.unit || "") : "";
+  const card = {
+    background: "#0b1220",
+    border: "1px solid #1e293b",
+    borderRadius: "10px",
+    padding: "12px 14px",
+    marginBottom: "10px"
+  };
+  const btn = {
+    background: "#1e293b",
+    border: "1px solid #334155",
+    borderRadius: "7px",
+    padding: "6px 12px",
+    color: "#e2e8f0",
+    fontSize: "12px",
+    fontWeight: "700",
+    cursor: "pointer"
+  };
+  const inp = {
+    width: "100%",
+    background: "#080d18",
+    border: "1px solid #1e293b",
+    borderRadius: "7px",
+    padding: "8px 10px",
+    color: "#e2e8f0",
+    fontSize: "13px",
+    boxSizing: "border-box"
+  };
+  const lbl = {
+    fontSize: "11px",
+    color: "#64748b",
+    fontWeight: "700",
+    marginBottom: "4px",
+    display: "block"
+  };
+  const blank = () => ({
+    id: null,
+    date: new Date().toISOString().slice(0, 10),
+    type: cfg.types[0] || "",
+    customerName: "",
+    invoiceNo: "",
+    place: "",
+    product: "",
+    qty: "",
+    unit: "kg",
+    employees: [],
+    description: "",
+    action: "",
+    files: []
+  });
+  const addPick = () => {
+    const raw = pick.name.trim().replace(/\s+/g, " ");
+    if (!raw) return;
+    const known = allEmployees.find(n => nrm(n) === nrm(raw));
+    const name = known || raw;
+    if (form.employees.some(e => nrm(e.name) === nrm(name))) {
+      showToast(name + " is already on this report", "error");
+      return;
+    }
+    setForm({
+      ...form,
+      employees: [...form.employees, {
+        name,
+        role: pick.role
+      }]
+    });
+    setPick({
+      name: "",
+      role: pick.role
+    });
+  };
+  const save = async () => {
+    if (!form.date) {
+      showToast("Enter the date of the incident", "error");
+      return;
+    }
+    if (!form.type) {
+      showToast("Choose the type of incident", "error");
+      return;
+    }
+    if (!form.description.trim()) {
+      showToast("Describe what happened", "error");
+      return;
+    }
+    // a name typed in the box but not yet added would be silently lost
+    let emps = form.employees;
+    const raw = pick.name.trim();
+    if (raw && !emps.some(e => nrm(e.name) === nrm(raw))) {
+      const known = allEmployees.find(n => nrm(n) === nrm(raw));
+      emps = [...emps, {
+        name: known || raw,
+        role: pick.role
+      }];
+    }
+    setSaving(true);
+    try {
+      const doc = san({
+        date: form.date,
+        type: form.type,
+        customerName: form.customerName.trim(),
+        invoiceNo: form.invoiceNo.trim(),
+        place: form.place.trim(),
+        product: form.product.trim(),
+        qty: form.qty === "" ? "" : String(form.qty).trim(),
+        unit: form.unit,
+        employees: emps,
+        description: form.description.trim(),
+        action: form.action.trim(),
+        files: form.files || []
+      });
+      if (form.id) {
+        await C("incident_reports").doc(form.id).update({
+          ...doc,
+          editedBy: user.email,
+          editedAt: new Date().toISOString()
+        });
+      } else {
+        await C("incident_reports").add({
+          ...doc,
+          addedBy: user.email,
+          addedAt: new Date().toISOString(),
+          _createdAt: ts()
+        });
+      }
+      const fresh = emps.map(e => e.name).filter(n => !cfg.employees.some(x => nrm(x) === nrm(n)));
+      if (fresh.length) await C("incident_config").doc("main").set({
+        employees: [...cfg.employees, ...fresh],
+        types: cfg.types,
+        by: user.email,
+        at: new Date().toISOString()
+      });
+      showToast(form.id ? "Incident report updated" : "Incident report saved");
+      setForm(null);
+      setPick({
+        name: "",
+        role: "responsible"
+      });
+    } catch (e) {
+      showToast("Could not save: " + e.message, "error");
+    }
+    setSaving(false);
+  };
+  const dl = (name, rows) => {
+    const csv = rows.map(r => r.map(v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"').join(",")).join("\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], {
+      type: "text/csv"
+    }));
+    a.download = name;
+    a.click();
+  };
+  // ── per-employee summary for the chosen year (only people actually named on a report) ──
+  const sum = {};
+  shown.forEach(i => (i.employees || []).forEach(e => {
+    const s = sum[e.name] = sum[e.name] || {
+      name: e.name,
+      responsible: 0,
+      involved: 0,
+      notfault: 0,
+      qty: {},
+      types: {}
+    };
+    s[e.role] = (s[e.role] || 0) + 1;
+    if (e.role === "responsible") {
+      s.types[i.type] = (s.types[i.type] || 0) + 1;
+      const q = parseFloat(i.qty);
+      if (q) s.qty[i.unit || ""] = (s.qty[i.unit || ""] || 0) + q;
+    }
+  }));
+  const sumRows = Object.values(sum).sort((a, b) => b.responsible - a.responsible || b.involved - a.involved || a.name.localeCompare(b.name));
+  const qtyObj = o => Object.keys(o).length ? Object.entries(o).map(([u, v]) => Math.round(v * 100) / 100 + " " + u).join(" · ") : "—";
+  const exportLog = () => dl("Incident_reports_FY" + fyLabel(fy) + ".csv", [["Date", "Type", "Customer", "Invoice", "Place", "Product", "Qty", "Unit", "Responsible", "Involved", "Not at fault", "What happened", "Action taken", "Added by"]].concat(shown.map(i => {
+    const by = k => (i.employees || []).filter(e => e.role === k).map(e => e.name).join("; ");
+    return [i.date, i.type, i.customerName, i.invoiceNo, i.place, i.product, i.qty, i.unit, by("responsible"), by("involved"), by("notfault"), i.description, i.action, i.addedBy];
+  })));
+  const exportSum = () => dl("Incident_summary_by_employee_FY" + fyLabel(fy) + ".csv", [["Employee", "Responsible", "Involved", "Not at fault", "Quantity lost (as responsible)", "Types (as responsible)"]].concat(sumRows.map(s => [s.name, s.responsible, s.involved, s.notfault, qtyObj(s.qty), Object.entries(s.types).map(([t, n]) => t + " x" + n).join("; ")])));
+  const tabBtn = (k, label) => h("button", {
+    key: k,
+    onClick: () => setView(k),
+    style: {
+      ...btn,
+      background: view === k ? "#1e3a5f" : "#0b1220",
+      color: view === k ? "#93c5fd" : "#64748b"
+    }
+  }, label);
+  const chip = (e, i, removable) => h("span", {
+    key: i,
+    style: {
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "5px",
+      background: "#0f172a",
+      border: "1px solid " + roleOf(e.role).c + "88",
+      color: roleOf(e.role).c,
+      borderRadius: "999px",
+      padding: "3px 10px",
+      fontSize: "12px",
+      fontWeight: "700",
+      marginRight: "6px",
+      marginBottom: "4px"
+    }
+  }, e.name, " · ", roleOf(e.role).l, removable && h("span", {
+    style: {
+      cursor: "pointer",
+      color: "#94a3b8"
+    },
+    onClick: () => setForm({
+      ...form,
+      employees: form.employees.filter((_, x) => x !== i)
+    })
+  }, "✕"));
+  // ── form ──
+  const renderForm = () => h("div", {
+    style: {
+      ...card,
+      border: "1px solid #334155"
+    }
+  }, h("div", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      marginBottom: "10px"
+    }
+  }, form.id ? "✏️ Edit incident report" : "🚨 New incident report"), h("div", {
+    style: {
+      display: "grid",
+      gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))",
+      gap: "10px"
+    }
+  }, h("div", null, h("label", {
+    style: lbl
+  }, "Date of incident *"), h("input", {
+    type: "date",
+    value: form.date,
+    onChange: e => setForm({
+      ...form,
+      date: e.target.value
+    }),
+    style: inp
+  })), h("div", null, h("label", {
+    style: lbl
+  }, "Type *"), h("select", {
+    value: form.type,
+    onChange: e => setForm({
+      ...form,
+      type: e.target.value
+    }),
+    style: inp
+  }, cfg.types.map(t => h("option", {
+    key: t,
+    value: t
+  }, t)))), h("div", null, h("label", {
+    style: lbl
+  }, "Customer name"), h("input", {
+    value: form.customerName,
+    onChange: e => setForm({
+      ...form,
+      customerName: e.target.value
+    }),
+    placeholder: "if a delivery / invoice was involved",
+    style: inp
+  })), h("div", null, h("label", {
+    style: lbl
+  }, "Invoice / order no."), h("input", {
+    value: form.invoiceNo,
+    onChange: e => setForm({
+      ...form,
+      invoiceNo: e.target.value
+    }),
+    style: inp
+  })), h("div", null, h("label", {
+    style: lbl
+  }, "Place / vehicle"), h("input", {
+    value: form.place,
+    onChange: e => setForm({
+      ...form,
+      place: e.target.value
+    }),
+    placeholder: "e.g. tempo MH-04…, Panvel road, filling area",
+    style: inp
+  })), h("div", null, h("label", {
+    style: lbl
+  }, "Product"), h("input", {
+    value: form.product,
+    onChange: e => setForm({
+      ...form,
+      product: e.target.value
+    }),
+    style: inp
+  })), h("div", null, h("label", {
+    style: lbl
+  }, "Quantity involved"), h("div", {
+    style: {
+      display: "flex",
+      gap: "6px"
+    }
+  }, h("input", {
+    type: "number",
+    step: "any",
+    value: form.qty,
+    onChange: e => setForm({
+      ...form,
+      qty: e.target.value
+    }),
+    style: inp
+  }), h("select", {
+    value: form.unit,
+    onChange: e => setForm({
+      ...form,
+      unit: e.target.value
+    }),
+    style: {
+      ...inp,
+      width: "90px"
+    }
+  }, ["kg", "L", "tins", "cartons", "nos"].map(u => h("option", {
+    key: u
+  }, u)))))), h("div", {
+    style: {
+      marginTop: "12px"
+    }
+  }, h("label", {
+    style: lbl
+  }, "Employees involved (add as many as needed)"), form.employees.length > 0 && h("div", {
+    style: {
+      marginBottom: "6px"
+    }
+  }, form.employees.map((e, i) => chip(e, i, true))), h("div", {
+    style: {
+      display: "flex",
+      gap: "6px",
+      flexWrap: "wrap"
+    }
+  }, h("input", {
+    list: "incEmpList",
+    value: pick.name,
+    onChange: e => setPick({
+      ...pick,
+      name: e.target.value
+    }),
+    onKeyDown: e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addPick();
+      }
+    },
+    placeholder: "Pick a saved name or type a new one",
+    style: {
+      ...inp,
+      flex: "1 1 200px",
+      width: "auto"
+    }
+  }), h("datalist", {
+    id: "incEmpList"
+  }, allEmployees.map(n => h("option", {
+    key: n,
+    value: n
+  }))), h("select", {
+    value: pick.role,
+    onChange: e => setPick({
+      ...pick,
+      role: e.target.value
+    }),
+    style: {
+      ...inp,
+      width: "150px"
+    }
+  }, ROLES.map(r => h("option", {
+    key: r.k,
+    value: r.k
+  }, r.l))), h("button", {
+    onClick: addPick,
+    style: btn
+  }, "+ Add person")), h("div", {
+    style: {
+      fontSize: "10.5px",
+      color: "#475569",
+      marginTop: "4px"
+    }
+  }, "New names are saved automatically and appear in the list next time. Only “Responsible” counts as a mistake in the year-end summary.")), h("div", {
+    style: {
+      marginTop: "12px"
+    }
+  }, h("label", {
+    style: lbl
+  }, "What happened *"), h("textarea", {
+    rows: 3,
+    value: form.description,
+    onChange: e => setForm({
+      ...form,
+      description: e.target.value
+    }),
+    style: {
+      ...inp,
+      resize: "vertical"
+    }
+  })), h("div", {
+    style: {
+      marginTop: "10px"
+    }
+  }, h("label", {
+    style: lbl
+  }, "Action taken / follow-up"), h("textarea", {
+    rows: 2,
+    value: form.action,
+    onChange: e => setForm({
+      ...form,
+      action: e.target.value
+    }),
+    style: {
+      ...inp,
+      resize: "vertical"
+    }
+  })), h("div", {
+    style: {
+      marginTop: "10px"
+    }
+  }, h("label", {
+    style: lbl
+  }, "Photos"), h(FileAttachment, {
+    folder: "incidents",
+    existingFiles: form.files || [],
+    onFilesChange: f => setForm({
+      ...form,
+      files: f
+    }),
+    maxFiles: 5
+  })), h("div", {
+    style: {
+      display: "flex",
+      gap: "8px",
+      marginTop: "14px"
+    }
+  }, h("button", {
+    onClick: save,
+    disabled: saving,
+    style: {
+      ...btn,
+      background: "#166534",
+      borderColor: "#16a34a",
+      padding: "8px 18px"
+    }
+  }, saving ? "Saving…" : "Save report"), h("button", {
+    onClick: () => setForm(null),
+    style: btn
+  }, "Cancel")));
+  // ── log ──
+  const renderLog = () => h("div", null, shown.length === 0 && h("div", {
+    style: {
+      ...card,
+      color: "#64748b",
+      textAlign: "center"
+    }
+  }, "No incident reports for this selection."), shown.map(i => {
+    const open = openId === i.id;
+    return h("div", {
+      key: i.id,
+      style: card
+    }, h("div", {
+      onClick: () => setOpenId(open ? null : i.id),
+      style: {
+        cursor: "pointer"
+      }
+    }, h("div", {
+      style: {
+        display: "flex",
+        justifyContent: "space-between",
+        gap: "8px",
+        flexWrap: "wrap"
+      }
+    }, h("div", {
+      style: {
+        fontWeight: "800",
+        color: "#f1f5f9",
+        fontSize: "13.5px"
+      }
+    }, i.type), h("div", {
+      style: {
+        fontSize: "12px",
+        color: "#94a3b8"
+      }
+    }, fmtD(i.date))), h("div", {
+      style: {
+        fontSize: "12px",
+        color: "#94a3b8",
+        margin: "3px 0 6px"
+      }
+    }, [i.customerName, i.product, qtyStr(i), i.invoiceNo && "Inv " + i.invoiceNo].filter(Boolean).join(" · ")), h("div", null, (i.employees || []).map((e, x) => chip(e, x, false)))), open && h("div", {
+      style: {
+        marginTop: "8px",
+        borderTop: "1px solid #1e293b",
+        paddingTop: "8px",
+        fontSize: "12.5px",
+        color: "#cbd5e1",
+        lineHeight: 1.6
+      }
+    }, i.place && h("div", null, h("b", null, "Place / vehicle: "), i.place), h("div", null, h("b", null, "What happened: "), i.description), i.action && h("div", null, h("b", null, "Action taken: "), i.action), (i.files || []).length > 0 && h("div", {
+      style: {
+        marginTop: "6px"
+      }
+    }, h(FileAttachment, {
+      existingFiles: i.files,
+      readOnly: true,
+      onFilesChange: () => {}
+    })), h("div", {
+      style: {
+        fontSize: "10.5px",
+        color: "#475569",
+        marginTop: "6px"
+      }
+    }, "Entered by ", i.addedBy, i.editedBy ? " · last edited by " + i.editedBy : ""), isAdmin && h("button", {
+      onClick: () => {
+        setForm({
+          ...blank(),
+          ...i,
+          qty: i.qty || "",
+          unit: i.unit || "kg",
+          files: i.files || [],
+          employees: i.employees || []
+        });
+        window.scrollTo({
+          top: 0,
+          behavior: "smooth"
+        });
+      },
+      style: {
+        ...btn,
+        marginTop: "8px"
+      }
+    }, "✏️ Edit")));
+  }));
+  // ── summary ──
+  const renderSummary = () => h("div", null, h("div", {
+    style: {
+      background: "#1c1407",
+      border: "1px solid #78350f",
+      borderRadius: "8px",
+      padding: "8px 12px",
+      color: "#fcd34d",
+      fontSize: "11.5px",
+      marginBottom: "10px",
+      lineHeight: 1.5
+    }
+  }, "Read with care: a driver who makes more deliveries has more chances to be involved, and an incident marked “Not at fault” or “Involved” is not a mistake. Only “Responsible” is counted as one. Use this to start a conversation, not to decide on its own."), sumRows.length === 0 ? h("div", {
+    style: {
+      ...card,
+      color: "#64748b",
+      textAlign: "center"
+    }
+  }, "No employees on any report in this year yet.") : h("div", {
+    style: {
+      overflowX: "auto"
+    }
+  }, h("table", {
+    style: {
+      width: "100%",
+      borderCollapse: "collapse",
+      fontSize: "12.5px"
+    }
+  }, h("thead", null, h("tr", null, ["Employee", "Responsible", "Involved", "Not at fault", "Quantity lost (responsible)", "What kind (responsible)"].map(t => h("th", {
+    key: t,
+    style: {
+      textAlign: "left",
+      color: "#64748b",
+      padding: "6px 8px",
+      borderBottom: "1px solid #1e293b",
+      fontSize: "11px"
+    }
+  }, t)))), h("tbody", null, sumRows.map(s => h("tr", {
+    key: s.name,
+    style: {
+      borderBottom: "1px solid #111827"
+    }
+  }, h("td", {
+    style: {
+      padding: "7px 8px",
+      color: "#f1f5f9",
+      fontWeight: "700",
+      cursor: "pointer"
+    },
+    onClick: () => {
+      setEmpF(s.name);
+      setView("log");
+    }
+  }, s.name), h("td", {
+    style: {
+      padding: "7px 8px",
+      color: s.responsible ? "#f87171" : "#64748b",
+      fontWeight: "800"
+    }
+  }, s.responsible), h("td", {
+    style: {
+      padding: "7px 8px",
+      color: "#fbbf24"
+    }
+  }, s.involved), h("td", {
+    style: {
+      padding: "7px 8px",
+      color: "#4ade80"
+    }
+  }, s.notfault), h("td", {
+    style: {
+      padding: "7px 8px",
+      color: "#cbd5e1"
+    }
+  }, qtyObj(s.qty)), h("td", {
+    style: {
+      padding: "7px 8px",
+      color: "#94a3b8",
+      fontSize: "11.5px"
+    }
+  }, Object.entries(s.types).map(([t, n]) => t + " ×" + n).join(" · ") || "—")))))));
+  // ── setup ──
+  const renderSetup = () => h("div", null, h("div", {
+    style: card
+  }, h("div", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      marginBottom: "6px"
+    }
+  }, "Employees"), h("div", {
+    style: {
+      fontSize: "11px",
+      color: "#64748b",
+      marginBottom: "8px"
+    }
+  }, "Saved automatically when you use a new name on a report. Removing a name here only removes it from the drop-down; old reports keep it."), cfg.employees.map(n => h("span", {
+    key: n,
+    style: {
+      display: "inline-block",
+      background: "#0f172a",
+      border: "1px solid #334155",
+      borderRadius: "999px",
+      padding: "3px 10px",
+      fontSize: "12px",
+      color: "#e2e8f0",
+      marginRight: "6px",
+      marginBottom: "6px"
+    }
+  }, n, " ", h("span", {
+    style: {
+      cursor: "pointer",
+      color: "#94a3b8"
+    },
+    onClick: () => saveCfg({
+      ...cfg,
+      employees: cfg.employees.filter(x => x !== n)
+    })
+  }, "✕"))), h("div", {
+    style: {
+      display: "flex",
+      gap: "6px",
+      marginTop: "6px"
+    }
+  }, h("input", {
+    value: newEmp,
+    onChange: e => setNewEmp(e.target.value),
+    placeholder: "Add employee name",
+    style: inp
+  }), h("button", {
+    style: btn,
+    onClick: () => {
+      const n = newEmp.trim().replace(/\s+/g, " ");
+      if (n && !cfg.employees.some(x => nrm(x) === nrm(n))) saveCfg({
+        ...cfg,
+        employees: [...cfg.employees, n]
+      });
+      setNewEmp("");
+    }
+  }, "Add"))), h("div", {
+    style: card
+  }, h("div", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      marginBottom: "6px"
+    }
+  }, "Incident types"), cfg.types.map(n => h("span", {
+    key: n,
+    style: {
+      display: "inline-block",
+      background: "#0f172a",
+      border: "1px solid #334155",
+      borderRadius: "999px",
+      padding: "3px 10px",
+      fontSize: "12px",
+      color: "#e2e8f0",
+      marginRight: "6px",
+      marginBottom: "6px"
+    }
+  }, n, " ", h("span", {
+    style: {
+      cursor: "pointer",
+      color: "#94a3b8"
+    },
+    onClick: () => cfg.types.length > 1 && saveCfg({
+      ...cfg,
+      types: cfg.types.filter(x => x !== n)
+    })
+  }, "✕"))), h("div", {
+    style: {
+      display: "flex",
+      gap: "6px",
+      marginTop: "6px"
+    }
+  }, h("input", {
+    value: newType,
+    onChange: e => setNewType(e.target.value),
+    placeholder: "Add incident type",
+    style: inp
+  }), h("button", {
+    style: btn,
+    onClick: () => {
+      const n = newType.trim();
+      if (n && !cfg.types.includes(n)) saveCfg({
+        ...cfg,
+        types: [...cfg.types, n]
+      });
+      setNewType("");
+    }
+  }, "Add"))));
+  return h("div", null, h("div", {
+    style: {
+      display: "flex",
+      gap: "6px",
+      flexWrap: "wrap",
+      alignItems: "center",
+      marginBottom: "12px"
+    }
+  }, tabBtn("log", "📋 Reports"), canViewAll && tabBtn("summary", "👥 Year summary by employee"), isAdmin && tabBtn("setup", "⚙️ Setup"), canAdd && !form && h("button", {
+    onClick: () => {
+      setForm(blank());
+      setView("log");
+    },
+    style: {
+      ...btn,
+      marginLeft: "auto",
+      background: "#7f1d1d",
+      borderColor: "#b91c1c"
+    }
+  }, "+ New incident report")), view !== "setup" && h("div", {
+    style: {
+      display: "flex",
+      gap: "8px",
+      flexWrap: "wrap",
+      marginBottom: "12px",
+      alignItems: "center"
+    }
+  }, h("select", {
+    value: fy,
+    onChange: e => setFy(parseInt(e.target.value)),
+    style: {
+      ...inp,
+      width: "auto"
+    }
+  }, fyList.map(y => h("option", {
+    key: y,
+    value: y
+  }, "FY " + fyLabel(y))), h("option", {
+    value: 0
+  }, "All years")), view === "log" && h("select", {
+    value: typeF,
+    onChange: e => setTypeF(e.target.value),
+    style: {
+      ...inp,
+      width: "auto"
+    }
+  }, h("option", {
+    value: ""
+  }, "All types"), cfg.types.map(t => h("option", {
+    key: t,
+    value: t
+  }, t))), view === "log" && canViewAll && h("select", {
+    value: empF,
+    onChange: e => setEmpF(e.target.value),
+    style: {
+      ...inp,
+      width: "auto"
+    }
+  }, h("option", {
+    value: ""
+  }, "All employees"), allEmployees.map(n => h("option", {
+    key: n,
+    value: n
+  }, n))), canViewAll && h("button", {
+    onClick: view === "summary" ? exportSum : exportLog,
+    style: btn
+  }, "⬇ CSV"), h("span", {
+    style: {
+      fontSize: "11px",
+      color: "#475569"
+    }
+  }, "FY runs April–March")), form && renderForm(), view === "log" && renderLog(), view === "summary" && canViewAll && renderSummary(), view === "setup" && isAdmin && renderSetup());
+}
+
 function GrindingTab({
   user,
   showToast,
@@ -42050,6 +42943,7 @@ function renderComplaintsAreaToggle(p) {
   var areas = [
     { key: "complaints", label: "\u26A0\uFE0F Complaints", access: p.hasComplaintsAccess, activeBg: "#1e3a5f", activeColor: "#93c5fd" },
     { key: "leakage", label: "\uD83D\uDCA7 Leakage", access: p.hasLeakageAccess, activeBg: "#0c2a3a", activeColor: "#67e8f9" },
+    { key: "incidents", label: "\uD83D\uDEA8 Incidents", access: p.hasIncidentAccess, activeBg: "#3b0a0a", activeColor: "#fca5a5" },
     { key: "testimonials", label: "\u2B50 Testimonials", access: p.hasTestimonialsAccess, activeBg: "#3f2a0a", activeColor: "#fcd34d" },
     { key: "enquiries", label: "\uD83D\uDCDE Enquiries", access: p.hasEnquiriesAccess, activeBg: "#1a2e0a", activeColor: "#86efac" }
   ].filter(function(a) { return a.access; });
@@ -42249,14 +43143,16 @@ function MainApp({
   const hasComplaintsAccess = CAN_SEE.complaints.some(r => roles.includes(r));
   const hasLeakageAccess = CAN_SEE.leakage.some(r => roles.includes(r));
   const hasTestimonialsAccess = isAdmin || hp("testimonials");
+  const hasIncidentAccess = isAdmin || hp("incident_view") || hp("incident_add");
   const hasEnquiriesAccess = isAdmin || hp("enquiries_create") || hp("enquiries_view_all") || hp("enquiries_update") || hp("enquiries_dispatch");
   const complaintsAreaAccess = {
     complaints: hasComplaintsAccess,
     leakage: hasLeakageAccess,
     testimonials: hasTestimonialsAccess,
-    enquiries: hasEnquiriesAccess
+    enquiries: hasEnquiriesAccess,
+    incidents: hasIncidentAccess
   };
-  const complaintsAreaOrder = ["complaints", "leakage", "testimonials", "enquiries"];
+  const complaintsAreaOrder = ["complaints", "leakage", "incidents", "testimonials", "enquiries"];
   const effComplaintsSubTab = complaintsAreaAccess[complaintsSubTab] ? complaintsSubTab : complaintsAreaOrder.find(k => complaintsAreaAccess[k]) || "complaints";
   // Dashboard quick-stat cards (and anything else) may still try to navigate straight to
   // "testimonials" or "enquiries" as if they were their own top-level tabs — redirect those into
@@ -42878,7 +43774,7 @@ function MainApp({
     const permMap = {
       dashboard: true,
       batches: hp("batches_view") || hp("bom_view") || CAN_SEE.bom.some(r => roles.includes(r)),
-      complaints: hp("complaints_view_all") || hp("complaints_add") || hp("leakage_view_all") || hp("leakage_add") || hasTestimonialsAccess || hasEnquiriesAccess,
+      complaints: hp("complaints_view_all") || hp("complaints_add") || hp("leakage_view_all") || hp("leakage_add") || hasIncidentAccess || hasTestimonialsAccess || hasEnquiriesAccess,
       rd: hp("rd_view"),
       bom: hp("bom_view"),
       tasks: hp("tasks_own"),
@@ -43445,6 +44341,7 @@ function MainApp({
   })), tab === "complaints" && /*#__PURE__*/React.createElement(React.Fragment, null, renderComplaintsAreaToggle({
     hasComplaintsAccess,
     hasLeakageAccess,
+    hasIncidentAccess,
     hasTestimonialsAccess,
     hasEnquiriesAccess,
     eff: effComplaintsSubTab,
@@ -44050,6 +44947,12 @@ function MainApp({
     onAddRmCat: addGlobalRmCat,
     onAddUnit: addGlobalUnit,
     hp: hp
+  }), tab === "complaints" && effComplaintsSubTab === "incidents" && /*#__PURE__*/React.createElement(IncidentTab, {
+    user: user,
+    showToast: showToast,
+    isAdmin: isAdmin,
+    canViewAll: isAdmin || hp("incident_view"),
+    canAdd: isAdmin || hp("incident_add")
   }), tab === "complaints" && effComplaintsSubTab === "testimonials" && /*#__PURE__*/React.createElement(TestimonialsTab, {
     role: role,
     user: user,
