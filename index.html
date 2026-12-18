@@ -24723,7 +24723,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 18Dec-A")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 18Dec-B")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -31409,6 +31409,14 @@ function IncidentTab({
   });
   const [newEmp, setNewEmp] = useState("");
   const [newType, setNewType] = useState("");
+  const [custNames, setCustNames] = useState([]);
+  const [custLoaded, setCustLoaded] = useState(false);
+  // customer names already in the system (from orders) — loaded once, only when the form is first opened
+  useEffect(() => {
+    if (!form || custLoaded) return;
+    setCustLoaded(true);
+    C("orders").get().then(s => setCustNames([...new Set(s.docs.map(d => String(d.data().partyName || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)))).catch(() => {});
+  }, [!!form]);
   useEffect(() => {
     return C("incident_config").doc("main").onSnapshot(d => {
       if (d.exists) {
@@ -31440,6 +31448,7 @@ function IncidentTab({
     }
   };
   const nrm = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const allCustomers = [...new Set([...custNames, ...items.map(i => i.customerName).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
   const allEmployees = [...new Set([...cfg.employees, ...items.flatMap(i => (i.employees || []).map(e => e.name))].filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const fyList = [...new Set([fyOf(new Date().toISOString().slice(0, 10)), ...items.map(i => fyOf(i.date))].filter(Boolean))].sort((a, b) => b - a);
   const shown = items.filter(i => (fy === 0 || fyOf(i.date) === fy) && (!typeF || i.type === typeF) && (!empF || (i.employees || []).some(e => e.name === empF))).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
@@ -31488,6 +31497,7 @@ function IncidentTab({
     date: new Date().toISOString().slice(0, 10),
     type: cfg.types[0] || "",
     customerName: "",
+    noCustomer: false,
     invoiceNo: "",
     place: "",
     product: "",
@@ -31547,7 +31557,8 @@ function IncidentTab({
       const doc = san({
         date: form.date,
         type: form.type,
-        customerName: form.customerName.trim(),
+        customerName: form.noCustomer ? "" : form.customerName.trim(),
+        noCustomer: !!form.noCustomer,
         invoiceNo: form.invoiceNo.trim(),
         place: form.place.trim(),
         product: form.product.trim(),
@@ -31701,15 +31712,44 @@ function IncidentTab({
     value: t
   }, t)))), h("div", null, h("label", {
     style: lbl
-  }, "Customer name"), h("input", {
+  }, "Customer name"), form.noCustomer ? h("div", {
+    style: {
+      ...inp,
+      color: "#64748b"
+    }
+  }, "No customer involved") : h("input", {
+    list: "incCustList",
     value: form.customerName,
     onChange: e => setForm({
       ...form,
       customerName: e.target.value
     }),
-    placeholder: "if a delivery / invoice was involved",
+    placeholder: "Pick from the list or type a new name",
     style: inp
-  })), h("div", null, h("label", {
+  }), h("datalist", {
+    id: "incCustList"
+  }, allCustomers.map(n => h("option", {
+    key: n,
+    value: n
+  }))), h("label", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: "6px",
+      fontSize: "11.5px",
+      color: "#94a3b8",
+      marginTop: "5px",
+      cursor: "pointer"
+    }
+  }, h("input", {
+    type: "checkbox",
+    checked: !!form.noCustomer,
+    onChange: e => setForm({
+      ...form,
+      noCustomer: e.target.checked,
+      customerName: e.target.checked ? "" : form.customerName
+    })
+  }), "No customer involved (e.g. factory leakage)")), h("div", null, h("label", {
     style: lbl
   }, "Invoice / order no."), h("input", {
     value: form.invoiceNo,
