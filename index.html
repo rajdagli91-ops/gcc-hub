@@ -41168,7 +41168,41 @@ function lookupResinSolvent(entry, pct) {
     solvent
   };
 }
-function ResinSolventCalc() {
+function ResinSolventCalc({
+  canEdit,
+  user,
+  showToast
+}) {
+  const h = React.createElement;
+  // The original reference table is the starting point. Any changes saved from the "Edit pigment
+  // table" panel are stored in settings/resin_solvent_table and used instead, for everyone.
+  const [tableData, setTableData] = useState(MILL_PIGMENT_DATA);
+  const [tableMeta, setTableMeta] = useState(null);
+  useEffect(() => {
+    return C("settings").doc("resin_solvent_table").onSnapshot(d => {
+      if (d.exists && d.data().mills) {
+        const m = d.data().mills;
+        const out = {
+          ...MILL_PIGMENT_DATA
+        };
+        Object.keys(m).forEach(k => {
+          if (Array.isArray(m[k]) && m[k].length) out[k] = m[k];
+        });
+        setTableData(out);
+        setTableMeta({
+          by: d.data().by,
+          at: d.data().at,
+          edited: Object.keys(m).filter(k => Array.isArray(m[k]) && m[k].length)
+        });
+      } else {
+        setTableData(MILL_PIGMENT_DATA);
+        setTableMeta(null);
+      }
+    }, () => {});
+  }, []);
+  const [editOpen, setEditOpen] = useState(false);
+  const [draft, setDraft] = useState([]);
+  const [savingTbl, setSavingTbl] = useState(false);
   const [mill, setMill] = useState("sandmill");
   const [solidsPct, setSolidsPct] = useState(70);
   const [customPct, setCustomPct] = useState("");
@@ -41220,7 +41254,7 @@ function ResinSolventCalc() {
       solventBase = parseFloat(row.customS0) || 0;
       label = row.customName || "Custom Pigment";
     } else {
-      const pd = MILL_PIGMENT_DATA[mill][row.pigmentIdx];
+      const pd = (tableData[mill] || [])[row.pigmentIdx];
       label = pd?.name || "";
       if (pd && pct > 0) {
         const r = lookupResinSolvent(pd, pct);
@@ -41256,9 +41290,278 @@ function ResinSolventCalc() {
   });
   const fmt = v => v > 0 ? v.toFixed(2) : "—";
   const rowGridCols = "1.7fr 90px 100px 100px 110px 28px";
+  const FIELDS = [["r50", "Resin 50%"], ["s50", "Solvent 50%"], ["r60", "Resin 60%"], ["s60", "Solvent 60%"], ["r70", "Resin 70%"], ["s70", "Solvent 70%"]];
+  const openEdit = () => {
+    setDraft((tableData[mill] || []).map(p => ({
+      name: p.name,
+      r50: String(p.r50),
+      s50: String(p.s50),
+      r60: String(p.r60),
+      s60: String(p.s60),
+      r70: String(p.r70),
+      s70: String(p.s70)
+    })));
+    setEditOpen(true);
+  };
+  const setCell = (i, k, v) => setDraft(d => d.map((x, j) => j === i ? {
+    ...x,
+    [k]: v
+  } : x));
+  const saveTable = async () => {
+    const names = new Set();
+    const clean = [];
+    for (const r of draft) {
+      const name = String(r.name || "").trim();
+      if (!name) {
+        showToast("Every pigment needs a name", "error");
+        return;
+      }
+      if (names.has(name.toLowerCase())) {
+        showToast("Pigment \"" + name + "\" is listed twice", "error");
+        return;
+      }
+      names.add(name.toLowerCase());
+      const o = {
+        name
+      };
+      for (const [k, l] of FIELDS) {
+        const v = parseFloat(r[k]);
+        if (isNaN(v) || v < 0) {
+          showToast("Enter a number (0 or more) for " + l + " of " + name, "error");
+          return;
+        }
+        o[k] = v;
+      }
+      clean.push(o);
+    }
+    if (!clean.length) {
+      showToast("Keep at least one pigment", "error");
+      return;
+    }
+    setSavingTbl(true);
+    try {
+      const cur = {};
+      Object.keys(tableData).forEach(k => {
+        if (tableMeta && tableMeta.edited.includes(k)) cur[k] = tableData[k];
+      });
+      await C("settings").doc("resin_solvent_table").set({
+        mills: {
+          ...cur,
+          [mill]: clean
+        },
+        by: user.email,
+        at: new Date().toISOString()
+      });
+      setRows(r => r.map(x => x.pigmentIdx >= clean.length ? {
+        ...x,
+        pigmentIdx: 0
+      } : x));
+      setEditOpen(false);
+      showToast("Pigment table saved for " + MILL_LABELS[mill] + " ✓");
+    } catch (e) {
+      showToast("Could not save: " + e.message, "error");
+    }
+    setSavingTbl(false);
+  };
+  const resetMill = async () => {
+    if (!window.confirm("Put " + MILL_LABELS[mill] + " back to the original reference values? Your edits and added pigments for this mill will be removed.")) return;
+    setSavingTbl(true);
+    try {
+      const cur = {};
+      Object.keys(tableData).forEach(k => {
+        if (k !== mill && tableMeta && tableMeta.edited.includes(k)) cur[k] = tableData[k];
+      });
+      await C("settings").doc("resin_solvent_table").set({
+        mills: cur,
+        by: user.email,
+        at: new Date().toISOString()
+      });
+      setRows(r => r.map(x => ({
+        ...x,
+        pigmentIdx: 0
+      })));
+      setEditOpen(false);
+      showToast("Reset to original values ✓");
+    } catch (e) {
+      showToast("Could not reset: " + e.message, "error");
+    }
+    setSavingTbl(false);
+  };
+  const cellS = {
+    width: "100%",
+    background: "#080d18",
+    border: "1px solid #1e293b",
+    borderRadius: "6px",
+    padding: "6px 7px",
+    color: "#e2e8f0",
+    fontSize: "12px",
+    boxSizing: "border-box"
+  };
+  const editPanel = editOpen && h("div", {
+    style: {
+      background: "#0b1220",
+      border: "1px solid #334155",
+      borderRadius: "10px",
+      padding: "12px 14px",
+      marginBottom: "16px"
+    }
+  }, h("div", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      marginBottom: "4px"
+    }
+  }, "✏️ Pigment table — ", MILL_LABELS[mill]), h("div", {
+    style: {
+      fontSize: "11px",
+      color: "#64748b",
+      marginBottom: "10px",
+      lineHeight: 1.5
+    }
+  }, "Resin and solvent in kg per 100 kg of pigment, at 50%, 60% and 70% resin solids. Changes apply to everyone and only to this mill type. Use “+ Add pigment” for a new one."), h("div", {
+    style: {
+      overflowX: "auto"
+    }
+  }, h("div", {
+    style: {
+      minWidth: "720px"
+    }
+  }, h("div", {
+    style: {
+      display: "grid",
+      gridTemplateColumns: "2fr repeat(6,1fr) 30px",
+      gap: "5px",
+      fontSize: "10px",
+      fontWeight: "700",
+      color: "#475569",
+      textTransform: "uppercase",
+      marginBottom: "4px"
+    }
+  }, h("div", null, "Pigment"), FIELDS.map(([k, l]) => h("div", {
+    key: k
+  }, l)), h("div", null)), draft.map((r, i) => h("div", {
+    key: i,
+    style: {
+      display: "grid",
+      gridTemplateColumns: "2fr repeat(6,1fr) 30px",
+      gap: "5px",
+      marginBottom: "5px"
+    }
+  }, h("input", {
+    value: r.name,
+    onChange: e => setCell(i, "name", e.target.value),
+    placeholder: "Pigment name / code",
+    style: cellS
+  }), FIELDS.map(([k]) => h("input", {
+    key: k,
+    type: "number",
+    step: "any",
+    value: r[k],
+    onChange: e => setCell(i, k, e.target.value),
+    style: cellS
+  })), h("button", {
+    onClick: () => setDraft(d => d.filter((_, j) => j !== i)),
+    title: "Remove this pigment",
+    style: {
+      background: "none",
+      border: "none",
+      color: "#f87171",
+      cursor: "pointer",
+      fontSize: "14px"
+    }
+  }, "✕"))))), h("div", {
+    style: {
+      display: "flex",
+      gap: "8px",
+      flexWrap: "wrap",
+      marginTop: "8px"
+    }
+  }, h("button", {
+    onClick: () => setDraft(d => [...d, {
+      name: "",
+      r50: "",
+      s50: "",
+      r60: "",
+      s60: "",
+      r70: "",
+      s70: ""
+    }]),
+    style: {
+      background: "#1e293b",
+      border: "1px solid #334155",
+      borderRadius: "7px",
+      padding: "7px 12px",
+      color: "#e2e8f0",
+      fontSize: "12px",
+      fontWeight: "700",
+      cursor: "pointer"
+    }
+  }, "+ Add pigment"), h("button", {
+    onClick: saveTable,
+    disabled: savingTbl,
+    style: {
+      background: "#166534",
+      border: "1px solid #16a34a",
+      borderRadius: "7px",
+      padding: "7px 16px",
+      color: "#e2e8f0",
+      fontSize: "12px",
+      fontWeight: "700",
+      cursor: "pointer"
+    }
+  }, savingTbl ? "Saving…" : "Save"), h("button", {
+    onClick: () => setEditOpen(false),
+    style: {
+      background: "#1e293b",
+      border: "1px solid #334155",
+      borderRadius: "7px",
+      padding: "7px 12px",
+      color: "#e2e8f0",
+      fontSize: "12px",
+      cursor: "pointer"
+    }
+  }, "Cancel"), tableMeta && tableMeta.edited.includes(mill) && h("button", {
+    onClick: resetMill,
+    disabled: savingTbl,
+    style: {
+      marginLeft: "auto",
+      background: "none",
+      border: "1px solid #7f1d1d",
+      borderRadius: "7px",
+      padding: "7px 12px",
+      color: "#fca5a5",
+      fontSize: "12px",
+      cursor: "pointer"
+    }
+  }, "Reset this mill to original")));
   return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement(SectionHead, {
     title: "🧴 Resin & Solvent Calculator"
-  }), /*#__PURE__*/React.createElement(InfoBox, {
+  }), canEdit && !editOpen && h("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: "10px",
+      marginBottom: "10px",
+      flexWrap: "wrap"
+    }
+  }, h("button", {
+    onClick: openEdit,
+    style: {
+      background: "#1e293b",
+      border: "1px solid #334155",
+      borderRadius: "7px",
+      padding: "7px 12px",
+      color: "#e2e8f0",
+      fontSize: "12px",
+      fontWeight: "700",
+      cursor: "pointer"
+    }
+  }, "✏️ Edit pigment table / add pigment"), tableMeta && tableMeta.edited.includes(mill) && h("span", {
+    style: {
+      fontSize: "11px",
+      color: "#fbbf24"
+    }
+  }, "This mill uses edited values (last saved by ", tableMeta.by, ")")), editPanel, /*#__PURE__*/React.createElement(InfoBox, {
     color: "#3b82f6"
   }, "Select pigments used in the millbase, choose resin solids %, and get exact resin + solvent quantities. Add multiple pigments to build a full batch recipe with running totals."), /*#__PURE__*/React.createElement("div", {
     style: {
@@ -41435,7 +41738,7 @@ function ResinSolventCalc() {
     }
   }, "Yield (kg)"), /*#__PURE__*/React.createElement("div", null)), rows.map((row, i) => {
     const res = calcRow(row);
-    const opts = MILL_PIGMENT_DATA[mill];
+    const opts = tableData[mill] || [];
     return /*#__PURE__*/React.createElement("div", {
       key: row.id,
       style: {
@@ -45102,7 +45405,11 @@ function MainApp({
       setShowAddProject(true);
       setRdSubTab("projects");
     }
-  }), rdSubTab === "stainer" && /*#__PURE__*/React.createElement(StainerCalc, null), rdSubTab === "resin" && /*#__PURE__*/React.createElement(ResinSolventCalc, null), rdSubTab === "shade" && /*#__PURE__*/React.createElement(ShadeCorrectionCalc, {
+  }), rdSubTab === "stainer" && /*#__PURE__*/React.createElement(StainerCalc, null), rdSubTab === "resin" && /*#__PURE__*/React.createElement(ResinSolventCalc, {
+    canEdit: hp("settings_advanced"),
+    user: user,
+    showToast: showToast
+  }), rdSubTab === "shade" && /*#__PURE__*/React.createElement(ShadeCorrectionCalc, {
     showToast: showToast,
     user: user,
     isAdmin: isAdmin,
