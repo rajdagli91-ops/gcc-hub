@@ -4,6 +4,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GCC Operations Hub</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0b1220">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="GCC Hub">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<script>if("serviceWorker" in navigator){window.addEventListener("load",function(){navigator.serviceWorker.register("sw.js").catch(function(){});});}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
@@ -72,36 +79,12 @@ const firebaseConfig = {
 };
 firebase.initializeApp(firebaseConfig);
 window._auth=firebase.auth();
-window._TEST_MODE=true;
-(function(){
-  var real=firebase.firestore();
-  var SHARED={roles:1,userProfiles:1,passwordResets:1,bannedUsers:1};
-  window._db=new Proxy(real,{get:function(t,p){
-    if(p==="collection")return function(n){return t.collection(SHARED[n]?n:"test_"+n);};
-    var v=t[p];return typeof v==="function"?v.bind(t):v;}});
-})();
+window._db=firebase.firestore();
 // Keep a local copy of the data in the browser so the app opens from cache instantly and only
 // downloads what changed — instead of re-downloading every order on every open.
 try { window._db.enablePersistence({ synchronizeTabs: true }).catch(function(){}); } catch (e) {}
-(function(){var rs=firebase.storage();
-  window._storage=new Proxy(rs,{get:function(t,p){
-    if(p==="ref")return function(path){return path?t.ref("test/"+path):t.ref("test");};
-    var v=t[p];return typeof v==="function"?v.bind(t):v;}});})();
+window._storage=firebase.storage();
 window._firebaseConfig=firebaseConfig;
-(function(){
-  var ADMINS=["rajdagli91@gmail.com"];
-  document.title="TEST — GCC Operations Hub";
-  var bar=document.createElement("div");
-  bar.textContent="⚠ TEST SYSTEM — practice data only. Not the live Operations Hub.";
-  bar.style.cssText="position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#c62828;color:#fff;font:700 13px system-ui;text-align:center;padding:4px;pointer-events:none";
-  document.addEventListener("DOMContentLoaded",function(){document.body.appendChild(bar);document.body.style.paddingTop="26px";});
-  firebase.auth().onAuthStateChanged(function(u){
-    if(u&&ADMINS.indexOf(String(u.email||"").toLowerCase())<0){
-      firebase.auth().signOut();
-      document.body.innerHTML='<div style="font:600 18px system-ui;padding:40px;text-align:center;color:#fff;background:#111;height:100vh">This is a private test system. Access is limited to one person.<br><br><a style="color:#8ab4f8" href="../">Go to the live Operations Hub</a></div>';
-    }
-  });
-})();
 
 // Show any JS errors on screen instead of silent blank page
 window.onerror=function(msg,src,line,col,err){
@@ -614,7 +597,8 @@ const ROLE_LABELS = {
   qc: "🔬 QC",
   sales: "💼 Sales",
   store: "🏪 Store",
-  ho: "📞 HO"
+  ho: "📞 HO",
+  production: "🏭 Production Operator"
 };
 const ROLE_COLORS = {
   admin: "#3b82f6",
@@ -622,7 +606,8 @@ const ROLE_COLORS = {
   qc: "#22c55e",
   sales: "#a855f7",
   store: "#38bdf8",
-  ho: "#ec4899"
+  ho: "#ec4899",
+  production: "#f97316"
 };
 
 // ── Granular Permissions System ──
@@ -651,6 +636,16 @@ const PERMISSION_GROUPS = [{
   }, {
     k: "complaints_respond",
     l: "Respond / close complaints"
+  }]
+}, {
+  key: "incidents",
+  label: "🚨 Incident reports",
+  perms: [{
+    k: "incident_view",
+    l: "View all incident reports + year summary per employee"
+  }, {
+    k: "incident_add",
+    l: "Add incident reports (sees only own entries)"
   }]
 }, {
   key: "leakage",
@@ -729,6 +724,22 @@ const PERMISSION_GROUPS = [{
   }, {
     k: "stock_manage",
     l: "Add / edit materials & import"
+  }, {
+    k: "stock_tomake",
+    l: "View the To Manufacture list"
+  }]
+}, {
+  key: "grinding",
+  label: "⚙️ Grinding",
+  perms: [{
+    k: "grinding_view",
+    l: "View grinding log & reports"
+  }, {
+    k: "grinding_add",
+    l: "Add / edit grinding entries"
+  }, {
+    k: "grinding_manage",
+    l: "Set up machines & reasons, delete any entry"
   }]
 }, {
   key: "testimonials",
@@ -780,11 +791,12 @@ const labelFromPerms = perms => {
 // check permissions when a user has no custom overrides saved, and to pre-fill / offer quick
 // presets in the Users admin panel, so both stay in sync automatically.
 const ROLE_DEFAULT_PERMS = {
-  admin: ["batches_view", "batches_issue", "batches_qc", "complaints_view_all", "complaints_add", "complaints_respond", "leakage_view_all", "leakage_add", "leakage_respond", "rd_view", "rd_edit", "calc_tools", "shade_submit", "shade_approve", "bom_view", "bom_edit", "tasks_own", "tasks_assign", "stock_view", "stock_consume", "stock_manage", "testimonials", "settings_products", "settings_advanced"],
-  issuer: ["batches_view", "batches_issue", "bom_view", "bom_edit", "complaints_view_all", "leakage_view_all", "leakage_add", "tasks_own", "stock_view", "stock_consume", "settings_products", "calc_tools", "shade_approve", "enquiries_dispatch"],
-  qc: ["batches_view", "batches_qc", "rd_view", "rd_edit", "calc_tools", "shade_submit", "complaints_view_all", "complaints_respond", "tasks_own", "settings_advanced"],
+  admin: ["batches_view", "batches_issue", "batches_qc", "complaints_view_all", "complaints_add", "complaints_respond", "leakage_view_all", "leakage_add", "leakage_respond", "incident_view", "incident_add", "rd_view", "rd_edit", "calc_tools", "shade_submit", "shade_approve", "bom_view", "bom_edit", "tasks_own", "tasks_assign", "stock_view", "stock_consume", "stock_manage", "stock_tomake", "grinding_view", "grinding_add", "grinding_manage", "testimonials", "settings_products", "settings_advanced"],
+  issuer: ["batches_view", "batches_issue", "bom_view", "bom_edit", "complaints_view_all", "leakage_view_all", "leakage_add", "tasks_own", "stock_view", "stock_consume", "stock_tomake", "settings_products", "calc_tools", "shade_approve", "enquiries_dispatch"],
+  qc: ["batches_view", "batches_qc", "rd_view", "rd_edit", "calc_tools", "shade_submit", "complaints_view_all", "complaints_respond", "tasks_own", "stock_tomake", "grinding_view", "grinding_add", "settings_advanced"],
   sales: ["complaints_add", "complaints_view_all", "leakage_add", "tasks_own", "testimonials", "enquiries_update"],
-  store: ["stock_view", "stock_consume", "tasks_own", "orders_view", "orders_dispatch"],
+  store: ["stock_view", "stock_consume", "stock_tomake", "tasks_own", "orders_view", "orders_dispatch"],
+  production: ["batches_view", "tasks_own", "grinding_view", "grinding_add"],
   ho: ["enquiries_create", "enquiries_view_all", "complaints_view_all", "leakage_view_all", "leakage_respond", "tasks_own"]
 };
 // Check if user has a specific permission (supports both old roles and new permissions)
@@ -799,15 +811,15 @@ const userHasPerm = (roles, permissions, perm) => {
 
 // Tab access per role
 const CAN_SEE = {
-  dashboard: ["admin", "issuer", "qc", "sales", "store", "ho"],
-  batches: ["admin", "issuer", "qc"],
+  dashboard: ["admin", "issuer", "qc", "sales", "store", "ho", "production"],
+  batches: ["admin", "issuer", "qc", "production"],
   complaints: ["admin", "issuer", "qc", "sales", "ho"],
   leakage: ["admin", "issuer", "sales", "ho"],
   rd: ["admin", "qc"],
   bom: ["admin", "issuer", "qc"],
-  tasks: ["admin", "issuer", "qc", "sales", "store", "ho"],
+  tasks: ["admin", "issuer", "qc", "sales", "store", "ho", "production"],
   testimonials: ["admin", "sales"],
-  stock: ["admin", "store", "qc", "issuer"],
+  stock: ["admin", "store", "qc", "issuer", "production"],
   orders: ["admin", "issuer", "ho", "store"],
   users: ["admin"],
   settings: ["admin", "issuer", "qc"],
@@ -1704,7 +1716,7 @@ const notify = async (emails, {
   if (!targets.length) return;
   const batch = firebase.firestore().batch();
   targets.forEach(email => {
-    const ref = window._db.collection("notifications").doc();
+    const ref = firebase.firestore().collection("notifications").doc();
     batch.set(ref, {
       for: email,
       type: type || "info",
@@ -12475,7 +12487,7 @@ function UsersTab({
     style: sl,
     value: createRole,
     onChange: e => setCreateRole(e.target.value)
-  }, ["admin", "issuer", "qc", "sales", "store", "ho"].map(r => /*#__PURE__*/React.createElement("option", {
+  }, ["admin", "issuer", "qc", "sales", "store", "ho", "production"].map(r => /*#__PURE__*/React.createElement("option", {
     key: r,
     value: r
   }, ROLE_LABELS[r])))), /*#__PURE__*/React.createElement(Field, {
@@ -12816,6 +12828,10 @@ function UsersTab({
       label: "📞 HO",
       color: "#ec4899",
       perms: ROLE_DEFAULT_PERMS.ho
+    }, {
+      label: "🏭 Production Operator",
+      color: "#f97316",
+      perms: ROLE_DEFAULT_PERMS.production
     }, {
       label: "🧪 QC + R&D",
       color: "#34d399",
@@ -19537,8 +19553,29 @@ function DispatchHistoryReport({
     }
     setLoading(false);
   };
+  // Live: a change made anywhere (report-day move, reversal, an upload) shows up without reloading.
   useEffect(() => {
-    if (mode === "single") loadSingle(reportDate);else loadRange();
+    setLoading(true);
+    const fail = e => {
+      showToast("Error: " + e.message, "error");
+      setLoading(false);
+    };
+    if (mode === "single") {
+      return C("dispatch_reports").doc("report_" + reportDate).onSnapshot(doc => {
+        setReport(doc.exists ? {
+          id: doc.id,
+          ...doc.data()
+        } : null);
+        setLoading(false);
+      }, fail);
+    }
+    return C("dispatch_reports").where("date", ">=", fromDate).where("date", "<=", toDate).orderBy("date", "desc").onSnapshot(snap => {
+      setReports(snap.docs.map(d => ({
+        id: d.id,
+        ...d.data()
+      })));
+      setLoading(false);
+    }, fail);
   }, [mode, reportDate, fromDate, toDate]);
   const isDirectEntry = e => !e.transport || ["DIRECT", "direct", "Direct"].includes(e.transport);
   // Segregate a list of report entries into: one section per distinct Direct route that has
@@ -19587,6 +19624,7 @@ function DispatchHistoryReport({
   // Filter helpers
   const filterEntry = e => {
     if (transportFilter === "All") return true;
+    if (transportFilter === "__transport__") return !isDirectEntry(e);
     if (transportFilter === "__direct__") {
       if (!isDirectEntry(e)) return false;
       if (directRouteFilter !== "All" && e.route !== directRouteFilter) return false;
@@ -19636,7 +19674,7 @@ function DispatchHistoryReport({
     const totals = calcTotals(entriesToPrint);
     let h = '<!DOCTYPE html><html><head><meta charset="UTF-8"><style>body{font-family:Arial,sans-serif;font-size:9pt;margin:0;padding:6pt}@page{size:A4 portrait;margin:8mm}table{border-collapse:collapse;width:100%;margin-bottom:6pt}td,th{padding:2pt 5pt;border:1px solid #000}th{background:#e8e8e8;font-weight:700}.sec{font-weight:700;font-size:9.5pt;border-bottom:1.5px solid #000;padding-bottom:2pt;margin:5pt 0 3pt}</style></head><body>';
     const dateLabel = mode === "single" ? reportDate : `${fromDate} to ${toDate}`;
-    const filterLabel = transportFilter === "All" ? "" : transportFilter === "__direct__" ? " · Direct" + (directRouteFilter !== "All" ? " — " + directRouteFilter : " (all routes)") : " · " + transportFilter;
+    const filterLabel = transportFilter === "All" ? "" : transportFilter === "__transport__" ? " · All Transporters" : transportFilter === "__direct__" ? " · Direct" + (directRouteFilter !== "All" ? " — " + directRouteFilter : " (all routes)") : " · " + transportFilter;
     h += `<div style="display:flex;justify-content:space-between;border-bottom:2px solid #000;margin-bottom:4pt;padding-bottom:3pt"><b style="font-size:12pt">VEEBEE — DISPATCH REPORT</b><span>${dateLabel}${filterLabel}</span></div>`;
     h += `<div style="margin-bottom:4pt;font-size:9pt"><b>Total Qty: ${totals.qty}</b>${Object.entries(totals.vols).map(([u, v]) => " | " + v.toFixed(2) + " " + u).join("")}</div>`;
     // Same segregation as the on-screen view: one table per Direct route, plus one combined
@@ -19763,7 +19801,9 @@ function DispatchHistoryReport({
     }
   }, /*#__PURE__*/React.createElement("option", {
     value: "All"
-  }, "All (Transport + Direct)"), allTrans.length > 0 && /*#__PURE__*/React.createElement("optgroup", {
+  }, "All (Transport + Direct)"), /*#__PURE__*/React.createElement("option", {
+    value: "__transport__"
+  }, "🏢 All Transporters"), allTrans.length > 0 && /*#__PURE__*/React.createElement("optgroup", {
     label: "🏢 Transporter"
   }, allTrans.map(t => /*#__PURE__*/React.createElement("option", {
     key: t,
@@ -21672,7 +21712,8 @@ function OrdersTab({
           unconfirmedByParty[o.partyName + "||" + (item.lastDispatchedAt || "")].push({
             orderId: o.id,
             name: item.name,
-            qty: qtyOut
+            qty: qtyOut,
+            voucherNo: o.voucherNo || ""
           });
           autoConfirmQty[o.id + "::" + normalize(item.name)] = qtyOut;
         }
@@ -21689,8 +21730,9 @@ function OrdersTab({
         // After the 2 pm cut-off the invoices raised belong to the next working day's report; an item
         // that was moved to Dispatch Today on an earlier day keeps the day it was moved.
         const rd = dispatchReportDay();
-        const baseDate = itemDate || autoConfirmDateStr;
-        const useDate = rd.afterCutoff && baseDate >= rd.todayStr ? baseDate > rd.dateStr ? baseDate : rd.dateStr : baseDate;
+        // The report day follows the moment of this upload only: before the cut-off it is today,
+        // from the cut-off on it is the next working day — whichever day the item was moved on.
+        const useDate = rd.afterCutoff ? rd.dateStr : rd.todayStr;
         items.forEach(i => {
           autoConfirmDate[i.orderId + "::" + normalize(i.name)] = useDate;
         });
@@ -21916,6 +21958,8 @@ function OrdersTab({
           balanceQty: 0,
           dispatchConfirmed: true,
           dispatchConfirmedAt: new Date().toISOString(),
+          // keep the same report day the dispatch report was written for (after 2 pm = next working day)
+          lastDispatchedAt: autoConfirmDate[existing.id + "::" + normalize(pi.name)] || pi.lastDispatchedAt || null,
           confirmedByImport: true
         } : pi);
         mergedItems.push(...keptDispatched);
@@ -22074,12 +22118,22 @@ function OrdersTab({
       const nItems = invoicedParties.reduce((n, [, its]) => n + its.length, 0);
       showToast(`🧾 ${nItems} product(s) for ${invoicedParties.length} customer(s) were invoiced in Tally without Dispatch Today — added to the dispatch report for ${reportDay.dateStr} ✓`);
     }
-    // Trigger prompt for new items — set both states at once
-    if (Object.keys(unknownItemsFound).length > 0) {
-      setNewItemForms(unknownItemsFound); // pre-filled with guessed values
-      setNewItemsPrompt({
-        items: Object.keys(unknownItemsFound)
-      });
+    // Items on orders that already existed (e.g. a line added to an order later) were never checked above
+    Object.values(sanitisedMap).forEach(o => (o.items || []).forEach(i => {
+      if (!i.name || unknownItemsFound[i.name]) return;
+      if (!fgProducts.some(p => normalize(p.name) === normalize(i.name) || normalize(i.name).includes(normalize(p.name)))) unknownItemsFound[i.name] = {};
+    }));
+    // New products are added to the whole system straight away (no pop-up to skip).
+    // Tins/carton is left blank and flagged for HO; everything else is guessed from the name.
+    if (Object.keys(unknownItemsFound).length > 0 && fgProducts.length > 0) {
+      try {
+        const res = await autoAddNewProducts(Object.keys(unknownItemsFound), user.email);
+        if (res.added.length) {
+          setTimeout(() => showToast(`🆕 ${res.added.length} new product${res.added.length !== 1 ? "s" : ""} added to the FG catalogue${res.families.length ? " and the batch product list" : ""}: ${res.added.slice(0, 3).join(", ")}${res.added.length > 3 ? " …" : ""}. Tins/carton still needs filling in.`), 900);
+        }
+      } catch (e) {
+        showToast("New products found but could not be added automatically: " + e.message, "error");
+      }
     }
     // The in-screen prompt above only helps if someone is actually watching when the import
     // runs — which won't be true for an unattended/automated import. So also notify every HO
@@ -22091,7 +22145,7 @@ function OrdersTab({
       const newCustNames = Object.keys(newCustomersFound);
       const parts = [];
       if (newCustNames.length) parts.push(`${newCustNames.length} new customer(s) need transport/route set up: ${newCustNames.slice(0, 3).join(", ")}${newCustNames.length > 3 ? "…" : ""}`);
-      if (newItemNames.length) parts.push(`${newItemNames.length} new product(s) need pack/size set up: ${newItemNames.slice(0, 3).join(", ")}${newItemNames.length > 3 ? "…" : ""}`);
+      if (newItemNames.length) parts.push(`${newItemNames.length} new product(s) were added automatically — please fill tins/carton: ${newItemNames.slice(0, 3).join(", ")}${newItemNames.length > 3 ? "…" : ""}`);
       const msg = "Tally import found: " + parts.join(" — ");
       await Promise.all(hoList.map(hoEmail => C("notifications").add({
         type: "import_needs_setup",
@@ -22144,6 +22198,12 @@ function OrdersTab({
           result.push(i.name);
         }
       });
+    });
+    fgProducts.forEach(p => {
+      if (p.needsDetails && !(p.tinsPerCarton > 0) && p.name && !seen.has(normalize(p.name))) {
+        seen.add(normalize(p.name));
+        result.push(p.name);
+      }
     });
     return result.sort((a, b) => a.localeCompare(b));
   }, [orders, fgProducts]);
@@ -23253,6 +23313,123 @@ function OrdersTab({
     setReverseSaving(false);
   };
 
+  // ── Admin: move a customer's dispatched products (and their report entries) to another report day ──
+  const changeReportDay = async (group, newDate) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(newDate)) return showToast("Use the date format YYYY-MM-DD", "error");
+    const items = group.items.filter(i => i.canReverse && (i.dispatchDate || "") !== newDate);
+    if (!items.length) {
+      // Everything is already on that day. If an old report still lists these products, offer to clean it.
+      setReverseSaving(true);
+      try {
+        const names = group.items.filter(i => i.canReverse).map(i => normalize(i.name));
+        const snap = await C("dispatch_reports").where("date", ">=", new Date(Date.now() - 12 * 86400000).toISOString().slice(0, 10)).where("date", "<=", new Date(Date.now() + 12 * 86400000).toISOString().slice(0, 10)).orderBy("date", "desc").get();
+        const hits = [];
+        snap.docs.forEach(d => {
+          const rep = d.data();
+          if ((rep.date || d.id.replace("report_", "")) === newDate) return;
+          let n = 0;
+          (rep.entries || []).forEach(e => {
+            if (normalize(e.partyName) === normalize(group.partyName)) (e.items || []).forEach(it => { if (names.includes(normalize(it.name))) n++; });
+          });
+          if (n) hits.push({ id: d.id, rep, n });
+        });
+        if (!hits.length) showToast("Already on that report day — no leftover entries in other reports", "error");
+        else if (confirm(`${group.partyName} is already on ${newDate}, but still listed in: ` + hits.map(h => h.id.replace("report_", "") + " (" + h.n + " line" + (h.n > 1 ? "s" : "") + ")").join(", ") + `.\nRemove those leftover lines?`)) {
+          for (const h of hits) {
+            const entries = (h.rep.entries || []).map(e => {
+              if (normalize(e.partyName) !== normalize(group.partyName)) return e;
+              const its = (e.items || []).filter(it => !names.includes(normalize(it.name)));
+              if (!its.length) return null;
+              const v = {};
+              its.forEach(it => { if (it.vol) v[it.vol.unit] = (v[it.vol.unit] || 0) + (parseFloat(it.vol.vol) || 0); });
+              return { ...e, items: its, volTotals: v };
+            }).filter(Boolean);
+            await C("dispatch_reports").doc(h.id).update({ entries, updatedAt: new Date().toISOString() });
+          }
+          showToast(`${group.partyName} — leftover report lines removed ✓`);
+        }
+      } catch (e) {
+        showToast("Error: " + e.message, "error");
+      }
+      setReverseSaving(false);
+      return;
+    }
+    setReverseSaving(true);
+    try {
+      const moved = []; // {name, qty, voucherNo, orderDate, oldDate}
+      const orderIds = [...new Set(items.map(i => i.orderId))];
+      for (const orderId of orderIds) {
+        const ref = C("orders").doc(orderId);
+        const snap = await ref.get();
+        if (!snap.exists) continue;
+        const data = snap.data();
+        const upd = (data.items || []).map(it => {
+          const hit = items.find(x => x.orderId === orderId && normalize(x.name) === normalize(it.name));
+          if (!hit || !it.dispatchConfirmed) return it;
+          moved.push({
+            name: it.name,
+            qty: parseFloat(it.dispatchedQty) || 0,
+            voucherNo: data.voucherNo || "",
+            orderDate: data.orderDate || "",
+            oldDate: it.lastDispatchedAt || ""
+          });
+          return { ...it, lastDispatchedAt: newDate };
+        });
+        await ref.update({ items: san(upd), updatedAt: ts() });
+      }
+      const nowIso = new Date().toISOString();
+      const recalcVol = its => {
+        const v = {};
+        its.forEach(it => { if (it.vol) v[it.vol.unit] = (v[it.vol.unit] || 0) + (parseFloat(it.vol.vol) || 0); });
+        return v;
+      };
+      // take the products out of the old report day(s)
+      for (const oldDate of [...new Set(moved.map(m => m.oldDate).filter(Boolean))]) {
+        const rid = "report_" + oldDate;
+        const rd = await C("dispatch_reports").doc(rid).get();
+        if (!rd.exists) continue;
+        const rep = rd.data();
+        const entries = (rep.entries || []).map(e => {
+          if (normalize(e.partyName) !== normalize(group.partyName)) return e;
+          const its = (e.items || []).map(it => {
+            const m = moved.find(x => x.oldDate === oldDate && normalize(x.name) === normalize(it.name) && (!it.voucherNo || (x.voucherNo || "") === it.voucherNo));
+            if (!m) return it;
+            const q = Math.max(0, (parseFloat(it.qty) || 0) - m.qty);
+            return q > 0 ? { ...it, qty: q, vol: calcVolume(it.name, q) } : null;
+          }).filter(Boolean);
+          return its.length ? { ...e, items: its, volTotals: recalcVol(its) } : null;
+        }).filter(Boolean);
+        await C("dispatch_reports").doc(rid).update({ entries, updatedAt: nowIso });
+      }
+      // put them on the new report day
+      const first = orderIds.length ? orders.find(o => o.id === orderIds[0]) : null;
+      const newItems = moved.map(m => ({ name: m.name, qty: m.qty, vol: calcVolume(m.name, m.qty), voucherNo: m.voucherNo, orderDate: m.orderDate }));
+      const nid = "report_" + newDate;
+      const nd = await C("dispatch_reports").doc(nid).get();
+      const baseEntry = { partyName: group.partyName, route: first?.route || group.route || "", transport: first?.transport || group.transport || "", isDirect: !!group.isDirect, items: newItems, confirmedAt: nowIso, volTotals: recalcVol(newItems) };
+      if (nd.exists) {
+        const rep = nd.data();
+        const prev = (rep.entries || []).find(e => normalize(e.partyName) === normalize(group.partyName));
+        let merged = baseEntry;
+        if (prev) {
+          const mi = (prev.items || []).map(it => ({ ...it }));
+          newItems.forEach(ni => {
+            const h = mi.find(it => normalize(it.name) === normalize(ni.name) && (!it.voucherNo || it.voucherNo === (ni.voucherNo || "")));
+            if (h) { h.qty = (parseFloat(h.qty) || 0) + ni.qty; h.vol = calcVolume(h.name, h.qty); } else mi.push(ni);
+          });
+          merged = { ...prev, items: mi, volTotals: recalcVol(mi) };
+        }
+        await C("dispatch_reports").doc(nid).update({ entries: [...(rep.entries || []).filter(e => normalize(e.partyName) !== normalize(group.partyName)), merged], updatedAt: nowIso });
+      } else {
+        await C("dispatch_reports").doc(nid).set({ date: newDate, entries: [baseEntry], createdAt: nowIso, updatedAt: nowIso, createdBy: user.email });
+      }
+      showToast(`${group.partyName} — moved to the ${newDate} report ✓`);
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+    setReverseSaving(false);
+  };
+
   // ── Confirm ALL unconfirmed customers in today's dispatch ──
   const confirmAllDispatches = async (groupsToConfirm, explicitDateStr) => {
     const scope = groupsToConfirm || filteredToday;
@@ -23402,6 +23579,16 @@ function OrdersTab({
 
   // ── Group orders by customer for pending view ──
   const pendingOrders = useMemo(() => orders.filter(o => ["Pending", "Partial"].includes(o.status) && (o.items || []).some(i => i.balanceQty > 0 && i.status !== "Dispatched" && !i.stagedForTransport)), [orders]);
+  // "New today": uploaded for the first time on today's date (IST) — the badge disappears at midnight.
+  const istDay = t => {
+    const ms = t && t.toMillis ? t.toMillis() : t && t.seconds ? t.seconds * 1000 : typeof t === "string" ? Date.parse(t) || 0 : 0;
+    return ms ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date(ms)) : "";
+  };
+  const orderNewToday = o => {
+    const today = getISTClock().dateStr;
+    if (istDay(o.importedAt) === today) return true;
+    return (o.items || []).some(i => i.balanceQty > 0 && i.status !== "Dispatched" && istDay(i.firstSeenAt) === today);
+  };
   const customerGroups = useMemo(() => {
     const map = {};
     const filtered = pendingOrders.filter(o => {
@@ -24559,7 +24746,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · TEST build")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 23Dec-B")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -24891,7 +25078,19 @@ function OrdersTab({
           skipped.push(name);
           continue;
         }
-        const alreadyExists = fgProducts.some(p => normalize(p.name) === normalize(name));
+        const existingProd = fgProducts.find(p => normalize(p.name) === normalize(name));
+        const alreadyExists = !!existingProd;
+        if (existingProd && existingProd.needsDetails) {
+          await C("fg_products").doc(existingProd.id).update({
+            size: parseFloat(f.size) || 0,
+            unit: f.unit || "L",
+            tinsPerCarton: parseInt(f.tpc) || 0,
+            packType: f.packType || "Single Pack",
+            category: f.category || "Paint (Single)",
+            needsDetails: false,
+            lastModifiedAt: ts()
+          });
+        }
         if (!alreadyExists) {
           await C("fg_products").add({
             name,
@@ -25746,13 +25945,16 @@ function OrdersTab({
     onClick: () => {
       // Reuses the exact same popup the import flow shows for unknown items — no need for a
       // separate form, this is the proven, already-working one, just triggered from here too.
-      setNewItemForms(Object.fromEntries(productsNeedingSetup.map(name => [name, {
-        size: "",
-        tpc: "",
-        packType: "Single Pack",
-        unit: "L",
-        category: "Paint (Single)"
-      }])));
+      setNewItemForms(Object.fromEntries(productsNeedingSetup.map(name => {
+        const ex = fgProducts.find(p => normalize(p.name) === normalize(name));
+        return [name, {
+          size: ex && ex.size ? ex.size : guessPackFromName(name).size || "",
+          tpc: "",
+          packType: ex && ex.packType || guessPackFromName(name).packType,
+          unit: ex && ex.unit || guessPackFromName(name).unit,
+          category: ex && ex.category || "Paint (Single)"
+        }];
+      })));
       setNewItemsPrompt({
         items: productsNeedingSetup
       });
@@ -26207,13 +26409,14 @@ function OrdersTab({
     const selectedCount = group.orders.reduce((a, o) => a + Object.keys(dispatchForm).filter(k => k.startsWith(o.id + "__")).length, 0);
     const allStatuses = group.orders.map(o => o.status);
     const hasPartial = allStatuses.includes("Partial");
-    const borderColor = isUnknown ? "#ef4444" : hasPartial ? "#3b82f6" : "#f59e0b";
+    const hasNewToday = group.orders.some(orderNewToday);
+    const borderColor = hasNewToday ? "#84cc16" : isUnknown ? "#ef4444" : hasPartial ? "#3b82f6" : "#f59e0b";
     const isQA = quickAddCustomer === group.partyName;
     return /*#__PURE__*/React.createElement("div", {
       key: group.partyName + "::" + (group.route || "") + "::" + (group.transport || "") + (group.siteDelivery ? "::site::" + normalize(group.siteLabel || "") : ""),
       style: {
-        background: "#0b1220",
-        border: `1px solid ${isExp ? "#2563eb60" : isUnknown ? "#ef444430" : "#1e293b"}`,
+        background: hasNewToday ? "#0d1a0f" : "#0b1220",
+        border: `1px solid ${isExp ? "#2563eb60" : hasNewToday ? "#84cc1650" : isUnknown ? "#ef444430" : "#1e293b"}`,
         borderLeft: `3px solid ${borderColor}`,
         borderRadius: "10px",
         marginBottom: "8px",
@@ -26247,7 +26450,17 @@ function OrdersTab({
         textOverflow: "ellipsis",
         whiteSpace: "nowrap"
       }
-    }, group.partyName, group.siteDelivery && /*#__PURE__*/React.createElement("span", {
+    }, group.partyName, hasNewToday && /*#__PURE__*/React.createElement("span", {
+      style: {
+        marginLeft: "6px",
+        fontSize: "10px",
+        fontWeight: "800",
+        color: "#1a2e05",
+        background: "#a3e635",
+        borderRadius: "5px",
+        padding: "1px 6px"
+      }
+    }, "🆕 NEW TODAY"), group.siteDelivery && /*#__PURE__*/React.createElement("span", {
       style: {
         marginLeft: "6px",
         fontSize: "10px",
@@ -26545,7 +26758,16 @@ function OrdersTab({
         fontWeight: "700",
         color: "#94a3b8"
       }
-    }, "📄 ", order.voucherNo), /*#__PURE__*/React.createElement("span", null, order.orderDate), /*#__PURE__*/React.createElement("span", {
+    }, "📄 ", order.voucherNo), orderNewToday(order) && /*#__PURE__*/React.createElement("span", {
+      style: {
+        background: "#a3e635",
+        color: "#1a2e05",
+        borderRadius: "5px",
+        padding: "0px 7px",
+        fontSize: "10px",
+        fontWeight: "800"
+      }
+    }, "🆕 NEW TODAY"), /*#__PURE__*/React.createElement("span", null, order.orderDate), /*#__PURE__*/React.createElement("span", {
       style: {
         background: order.status === "Partial" ? "#1e3a5f" : "#1a0a00",
         border: `1px solid ${order.status === "Partial" ? "#2563eb" : "#f59e0b"}40`,
@@ -28223,7 +28445,24 @@ function OrdersTab({
         fontSize: "11px",
         cursor: "pointer"
       }
-    }, "↩ Reverse All")))), /*#__PURE__*/React.createElement("div", {
+    }, "↩ Reverse All"), isAdmin && /*#__PURE__*/React.createElement("button", {
+      onClick: () => {
+        const cur = group.items[0]?.dispatchDate || "";
+        const d = window.prompt(`Move ${group.partyName} to which report day? (YYYY-MM-DD)\nNow: ${cur}`, nextWorkingDayStr(getISTClock().dateStr));
+        if (d) changeReportDay(group, d.trim());
+      },
+      disabled: reverseSaving,
+      style: {
+        background: "#0c1a2e",
+        border: "1px solid #1d4ed8",
+        borderRadius: "6px",
+        padding: "3px 9px",
+        color: "#93c5fd",
+        fontWeight: "700",
+        fontSize: "11px",
+        cursor: "pointer"
+      }
+    }, "📅 Report day")))), /*#__PURE__*/React.createElement("div", {
       style: {
         background: "#060d1a",
         borderTop: "1px solid #0f172a"
@@ -30563,6 +30802,2723 @@ function OrdersTab({
     showToast: showToast
   }));
 }
+// ═══════════════════════════════════════════════════════
+// TO MANUFACTURE — pending orders vs Tally closing stock (finished goods)
+// Stock comes from a manual upload of Tally's Godown/Stock Summary Excel export.
+// ═══════════════════════════════════════════════════════
+function ToManufactureTab({
+  user,
+  showToast,
+  canManage
+}) {
+  const h = React.createElement;
+  const nrm = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const [snap, setSnap] = useState(undefined); // undefined = loading, null = none uploaded yet
+  const [lastRun, setLastRun] = useState(null); // result of the last automatic Tally sync
+  const [orders, setOrders] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState({});
+  const [q, setQ] = useState("");
+  const [sortBy, setSortBy] = useState("qty"); // "qty" = biggest shortfall first, "qtyAsc" = smallest first, "alpha" = A–Z
+  const [groupOn, setGroupOn] = useState(false); // group the sizes of one product together
+  // Products made only to order (thinners, car patch, putty…) — hidden from the manufacture list. Words are matched against the product name and its Tally stock group.
+  const DEFAULT_EXCL = ["thinner", "carpatch", "vplast", "polysterputty"];
+  const [exclWords, setExclWords] = useState(DEFAULT_EXCL);
+  const [showExcl, setShowExcl] = useState(false);
+  const [inclExcl, setInclExcl] = useState(false); // temporarily bring the excluded products back into the list
+  const [exclInput, setExclInput] = useState("");
+  const saveExcl = async words => {
+    setExclWords(words);
+    try {
+      await C("tally_stock").doc("exclude").set({
+        words,
+        by: user.email,
+        at: new Date().toISOString()
+      });
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+  };
+  useEffect(() => {
+    const u4 = C("tally_stock").doc("exclude").onSnapshot(d => {
+      if (d.exists && Array.isArray(d.data().words)) setExclWords(d.data().words);
+    }, () => {});
+    const u1 = C("tally_stock").doc("latest").onSnapshot(d => setSnap(d.exists ? d.data() : null), () => setSnap(null));
+    const u3 = C("tally_stock").doc("lastRun").onSnapshot(d => setLastRun(d.exists ? d.data() : null), () => {});
+    const u2 = C("orders").where("status", "in", ["Pending", "Partial"]).onSnapshot(s => setOrders(s.docs.map(d => ({
+      id: d.id,
+      ...d.data()
+    }))), () => {});
+    return () => {
+      u1();
+      u2();
+      u3();
+      u4();
+    };
+  }, []);
+  const staleHrs = snap && snap.uploadedAt ? (Date.now() - new Date(snap.uploadedAt).getTime()) / 3600000 : 0;
+  const syncProblem = lastRun && lastRun.ok === false;
+  // pack size → litres / kg for totals, read from the product name e.g. "(20 L)", "4 L", "0.5L", "1 KG"
+  const packOf = name => {
+    const m = String(name || "").match(/(\d+(?:\.\d+)?)\s*(ltr|lt|l|kg|k|gm|g|ml)\b/i);
+    if (!m) return null;
+    const n = parseFloat(m[1]);
+    const u = m[2].toLowerCase();
+    if (u === "ml") return {
+      v: n / 1000,
+      unit: "L"
+    };
+    if (u === "gm" || u === "g") return {
+      v: n / 1000,
+      unit: "Kg"
+    };
+    if (u === "kg" || u === "k") return {
+      v: n,
+      unit: "Kg"
+    };
+    return {
+      v: n,
+      unit: "L"
+    };
+  };
+  const upload = async file => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      await loadXLSX();
+      const wb = window.XLSX.read(await file.arrayBuffer(), {
+        type: "array"
+      });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const rows = window.XLSX.utils.sheet_to_json(ws, {
+        header: 1,
+        defval: null,
+        raw: true
+      });
+      // find the "Quantity" column of the closing balance
+      let qtyCol = -1,
+        start = 0,
+        period = "";
+      for (let i = 0; i < Math.min(rows.length, 40); i++) {
+        const r = rows[i] || [];
+        if (/\d{4}|\d{1,2}-[A-Za-z]{3}-\d{2}/.test(String(r[0] || "")) && / to /.test(String(r[0] || ""))) period = String(r[0]);
+        const c = r.findIndex(x => String(x || "").trim().toLowerCase() === "quantity");
+        if (c >= 0 && qtyCol < 0) {
+          qtyCol = c;
+          start = i + 1;
+        }
+      }
+      if (qtyCol < 0) throw new Error("Could not find the Quantity column — upload Tally's Stock / Godown Summary export");
+      const items = [];
+      const seen = new Set();
+      for (let i = start; i < rows.length; i++) {
+        const r = rows[i] || [];
+        const name = String(r[0] == null ? "" : r[0]).replace(/[\r\n]+/g, " ").trim();
+        if (!name || /^grand total$/i.test(name)) continue;
+        let v = r[qtyCol];
+        if (typeof v === "string") v = parseFloat(v.replace(/,/g, ""));
+        const qty = typeof v === "number" && !isNaN(v) ? v : 0;
+        const key = nrm(name);
+        if (!key || seen.has(key) && qty === 0) continue;
+        if (seen.has(key)) {
+          const prev = items.find(x => x.k === key);
+          if (prev && prev.q === 0) prev.q = qty;
+          continue;
+        }
+        seen.add(key);
+        items.push({
+          k: key,
+          n: name,
+          q: qty
+        });
+      }
+      if (items.length < 20) throw new Error("Only " + items.length + " stock rows found — is this the right file?");
+      await C("tally_stock").doc("latest").set({
+        items,
+        count: items.length,
+        period,
+        fileName: file.name,
+        uploadedAt: new Date().toISOString(),
+        uploadedBy: user.email
+      });
+      showToast("Stock uploaded — " + items.length + " items read ✓");
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+    setBusy(false);
+  };
+
+  // ── demand from every open order ──
+  const demand = {};
+  orders.forEach(o => {
+    (o.items || []).forEach(it => {
+      const bal = it.status !== "Dispatched" ? parseFloat(it.balanceQty) || 0 : 0;
+      // dispatched in the app but not yet invoiced (Dispatch Today) is still in Tally's stock
+      const inDisp = !it.dispatchConfirmed && (parseFloat(it.dispatchedQty) || 0) > 0 && it.lastDispatchedAt ? parseFloat(it.dispatchedQty) || 0 : 0;
+      if (bal <= 0 && inDisp <= 0) return;
+      const k = nrm(it.name);
+      if (!demand[k]) demand[k] = {
+        name: it.name,
+        pending: 0,
+        inDisp: 0,
+        who: []
+      };
+      demand[k].pending += bal;
+      demand[k].inDisp += inDisp;
+      if (bal > 0) demand[k].who.push({
+        party: o.partyName,
+        voucher: o.voucherNo,
+        qty: bal,
+        hold: !!o.onHold
+      });
+    });
+  });
+  const stockMap = {};
+  (snap && snap.items || []).forEach(x => {
+    stockMap[x.k] = x;
+  });
+  const list = [];
+  const unmatched = [];
+  const isExcluded = (name, grp) => {
+    const hay = nrm(name) + " " + nrm(grp);
+    return !inclExcl && exclWords.some(w => nrm(w) && hay.includes(nrm(w)));
+  };
+  let excludedCount = 0;
+  Object.entries(demand).forEach(([k, d]) => {
+    const st = stockMap[k];
+    if (isExcluded(d.name, st && st.g)) {
+      excludedCount++;
+      return;
+    }
+    if (!st) {
+      unmatched.push(d);
+      return;
+    }
+    const need = d.pending + d.inDisp;
+    // A negative closing stock in Tally is a posting lag, not real stock — count it as zero
+    const stockQty = Math.max(0, st.q);
+    const short = need - stockQty;
+    list.push({
+      ...d,
+      stock: stockQty,
+      negInTally: st.q < 0,
+      need,
+      short,
+      pack: packOf(d.name)
+    });
+  });
+  const toMake = list.filter(x => x.short > 0.0001).sort((a, b) => sortBy === "qty" ? b.short - a.short || a.name.localeCompare(b.name) : sortBy === "qtyAsc" ? a.short - b.short || a.name.localeCompare(b.name) : a.name.localeCompare(b.name));
+  const covered = list.filter(x => x.short <= 0.0001).length;
+  const totals = {};
+  toMake.forEach(x => {
+    if (x.pack) totals[x.pack.unit] = (totals[x.pack.unit] || 0) + x.pack.v * x.short;
+  });
+  const shown = toMake.filter(x => !q.trim() || nrm(x.name).includes(nrm(q)));
+  // Product family = the name without its pack size, e.g. "SYN BUS GREEN (POP) 4 L" → "SYN BUS GREEN (POP)"
+  const familyOf = name => String(name || "").replace(/[\s(]*\(?\s*\d+(?:\.\d+)?\s*(?:ltr|lt|l|kg|k|gm|g|ml)\s*\)?\s*$/i, "").replace(/[\s(]+$/, "").replace(/\s+/g, " ").trim() || name;
+  const groupedList = (() => {
+    const m = {};
+    shown.forEach(x => {
+      const f = familyOf(x.name);
+      (m[f] = m[f] || {
+        key: f,
+        items: [],
+        short: 0,
+        vol: {}
+      }).items.push(x);
+      m[f].short += x.short;
+      if (x.pack) m[f].vol[x.pack.unit] = (m[f].vol[x.pack.unit] || 0) + x.pack.v * x.short;
+    });
+    const volOf = g => Object.values(g.vol).reduce((a, b) => a + b, 0);
+    return Object.values(m).sort((a, b) => sortBy === "alpha" ? a.key.localeCompare(b.key) : sortBy === "qtyAsc" ? volOf(a) - volOf(b) || a.key.localeCompare(b.key) : volOf(b) - volOf(a) || a.key.localeCompare(b.key));
+  })();
+  const fmt = n => Math.round(n * 100) / 100;
+  const line = x => x.name + "  →  make " + fmt(x.short) + "  (pending " + fmt(x.need) + ", stock " + fmt(x.stock) + ")";
+  const volText = g => Object.keys(g.vol).length ? Object.entries(g.vol).map(([u, v]) => fmt(v) + " " + u).join(" · ") : fmt(g.short);
+  // The printed / copied list follows what is on screen: search, sort order and grouping
+  const asText = () => "TO MANUFACTURE — " + new Date().toLocaleDateString("en-IN") + "\n" + (groupOn ? groupedList.map(g => "\n" + g.key + "  [" + volText(g) + "]\n" + g.items.map(x => "  " + line(x)).join("\n")).join("\n") : shown.map(line).join("\n"));
+  const printIt = () => {
+    const w = window.open("", "_blank");
+    if (!w) return;
+    const row = x => "<tr><td>" + (groupOn ? "&nbsp;&nbsp;" : "") + x.name + "</td><td>" + fmt(x.need) + "</td><td>" + fmt(x.stock) + "</td><td><b>" + fmt(x.short) + "</b></td></tr>";
+    const body = groupOn ? groupedList.map(g => "<tr style='background:#dde7f5'><td colspan='3'><b>" + g.key + "</b> (" + g.items.length + " size" + (g.items.length > 1 ? "s" : "") + ")</td><td><b>" + volText(g) + "</b></td></tr>" + g.items.map(row).join("")).join("") : shown.map(row).join("");
+    w.document.write("<html><head><title>To Manufacture</title><style>body{font-family:Arial;padding:16px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #888;padding:5px 8px;font-size:13px}th{background:#eee;text-align:left}</style></head><body><h3>To Manufacture — " + new Date().toLocaleDateString("en-IN") + (groupOn ? " (grouped)" : "") + "</h3><p style='font-size:12px'>Stock as of upload: " + (snap && snap.uploadedAt ? new Date(snap.uploadedAt).toLocaleString("en-IN") : "") + "</p><table><tr><th>Product</th><th>Pending orders</th><th>In stock</th><th>Make</th></tr>" + body + "</table></body></html>");
+    w.document.close();
+    w.print();
+  };
+  const card = {
+    background: "#0b1220",
+    border: "1px solid #1e293b",
+    borderRadius: "10px",
+    padding: "12px 14px",
+    marginBottom: "10px"
+  };
+  const btn = {
+    background: "#1e293b",
+    border: "1px solid #334155",
+    borderRadius: "7px",
+    padding: "6px 12px",
+    color: "#e2e8f0",
+    fontSize: "12px",
+    fontWeight: "700",
+    cursor: "pointer"
+  };
+  return h("div", null, h("div", {
+    style: {
+      ...card,
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "center",
+      gap: "10px",
+      flexWrap: "wrap"
+    }
+  }, h("div", null, h("div", {
+    style: {
+      fontSize: "15px",
+      fontWeight: "800",
+      color: "#f1f5f9"
+    }
+  }, "🏭 To Manufacture"), h("div", {
+    style: {
+      fontSize: "11px",
+      color: "#64748b",
+      marginTop: "3px"
+    }
+  }, snap === undefined ? "Loading…" : snap === null ? "No stock uploaded yet — upload Tally's Stock Summary (Excel)" : "Stock from " + new Date(snap.uploadedAt).toLocaleString("en-IN") + " · " + (snap.period || "") + " · " + snap.count + " items · by " + String(snap.uploadedBy || "").split("@")[0])), canManage && h("label", {
+    style: {
+      ...btn,
+      background: "#14532d",
+      border: "1px solid #16a34a",
+      opacity: busy ? 0.6 : 1
+    }
+  }, busy ? "Reading…" : "⬆ Upload Tally Stock", h("input", {
+    type: "file",
+    accept: ".xlsx,.xls",
+    disabled: busy,
+    style: {
+      display: "none"
+    },
+    onChange: e => {
+      upload(e.target.files[0]);
+      e.target.value = "";
+    }
+  }))), snap && (staleHrs > 26 || syncProblem) && h("div", {
+    style: {
+      ...card,
+      background: "#2e0a0a",
+      border: "1px solid #7f1d1d",
+      color: "#fca5a5",
+      fontSize: "12px",
+      fontWeight: "700"
+    }
+  }, "⚠ Stock is ", Math.round(staleHrs), " hours old", syncProblem ? " — the automatic Tally sync failed: " + lastRun.message : " — the 11 am sync may not have run", ". Upload manually or check GCSERVER."), snap && h("div", {
+    style: {
+      display: "flex",
+      gap: "8px",
+      flexWrap: "wrap",
+      marginBottom: "10px"
+    }
+  }, [["🏭 To make", toMake.length + " products", "#f87171"], ["📏 Total", Object.keys(totals).length ? Object.entries(totals).map(([u, v]) => fmt(v) + " " + u).join(" · ") : "—", "#fbbf24"], ["✅ Covered by stock", covered + " products", "#4ade80"], ["❓ Not in stock file", unmatched.length + " products", "#94a3b8"]].map(([l, v, c]) => h("div", {
+    key: l,
+    style: {
+      ...card,
+      marginBottom: 0,
+      flex: "1 1 150px"
+    }
+  }, h("div", {
+    style: {
+      fontSize: "10px",
+      color: "#64748b"
+    }
+  }, l), h("div", {
+    style: {
+      fontSize: "15px",
+      fontWeight: "800",
+      color: c
+    }
+  }, v)))), snap && toMake.length > 0 && h("div", {
+    style: {
+      display: "flex",
+      gap: "8px",
+      marginBottom: "10px",
+      flexWrap: "wrap"
+    }
+  }, h("input", {
+    value: q,
+    onChange: e => setQ(e.target.value),
+    placeholder: "🔍 Search product…",
+    style: {
+      flex: "1 1 200px",
+      background: "#080d18",
+      border: "1px solid #1e293b",
+      borderRadius: "7px",
+      padding: "6px 10px",
+      color: "#e2e8f0",
+      fontSize: "12px"
+    }
+  }), [["qty", "↓ Most first"], ["qtyAsc", "↑ Least first"], ["alpha", "A–Z"]].map(([k, l]) => h("button", {
+    key: k,
+    onClick: () => setSortBy(k),
+    style: {
+      ...btn,
+      background: sortBy === k ? "#1e3a5f" : "#1e293b",
+      border: "1px solid " + (sortBy === k ? "#3b82f6" : "#334155"),
+      color: sortBy === k ? "#93c5fd" : "#94a3b8"
+    }
+  }, l)), h("button", {
+    onClick: () => setGroupOn(!groupOn),
+    style: {
+      ...btn,
+      background: groupOn ? "#14532d" : "#1e293b",
+      border: "1px solid " + (groupOn ? "#16a34a" : "#334155"),
+      color: groupOn ? "#86efac" : "#94a3b8"
+    }
+  }, groupOn ? "☑ Grouped" : "☐ Group sizes"), h("button", {
+    style: btn,
+    onClick: () => {
+      navigator.clipboard.writeText(asText());
+      showToast("Production list copied ✓");
+    }
+  }, "📋 Copy"), h("button", {
+    style: btn,
+    onClick: printIt
+  }, "🖨 Print"), h("button", {
+    style: {
+      ...btn,
+      background: showExcl ? "#7f1d1d" : "#1e293b",
+      border: "1px solid " + (showExcl ? "#ef4444" : "#334155"),
+      color: showExcl ? "#fca5a5" : "#94a3b8"
+    },
+    onClick: () => setShowExcl(!showExcl)
+  }, "🚫 Excluded (", exclWords.length, ")"), h("button", {
+    style: {
+      ...btn,
+      background: inclExcl ? "#14532d" : "#1e293b",
+      border: "1px solid " + (inclExcl ? "#16a34a" : "#334155"),
+      color: inclExcl ? "#86efac" : "#94a3b8"
+    },
+    onClick: () => setInclExcl(!inclExcl)
+  }, inclExcl ? "☑ Including excluded" : "☐ Include excluded")), showExcl && h("div", {
+    style: {
+      ...card,
+      border: "1px solid #7f1d1d"
+    }
+  }, h("div", {
+    style: {
+      fontSize: "12px",
+      color: "#94a3b8",
+      marginBottom: "8px"
+    }
+  }, "Made only to order — products whose name or Tally stock group contains any of these words are left off this list (", excludedCount, " hidden right now). Orders still show everywhere else."), h("div", {
+    style: {
+      display: "flex",
+      flexWrap: "wrap",
+      gap: "6px",
+      marginBottom: "8px"
+    }
+  }, exclWords.map(w => h("span", {
+    key: w,
+    style: {
+      background: "#1e293b",
+      border: "1px solid #475569",
+      borderRadius: "14px",
+      padding: "3px 10px",
+      fontSize: "12px",
+      color: "#e2e8f0"
+    }
+  }, w, canManage && h("span", {
+    onClick: () => saveExcl(exclWords.filter(x => x !== w)),
+    style: {
+      marginLeft: "8px",
+      cursor: "pointer",
+      color: "#f87171"
+    }
+  }, "✕")))), canManage ? h("div", {
+    style: {
+      display: "flex",
+      gap: "6px"
+    }
+  }, h("input", {
+    value: exclInput,
+    onChange: e => setExclInput(e.target.value),
+    placeholder: "Add a word, e.g. putty",
+    style: {
+      flex: 1,
+      padding: "7px 10px",
+      borderRadius: "8px",
+      border: "1px solid #334155",
+      background: "#0f172a",
+      color: "#e2e8f0",
+      fontSize: "13px"
+    }
+  }), h("button", {
+    style: btn,
+    onClick: () => {
+      const w = exclInput.trim().toLowerCase();
+      if (!w || exclWords.includes(w)) return;
+      saveExcl([...exclWords, w]);
+      setExclInput("");
+    }
+  }, "Add")) : h("div", {
+    style: {
+      fontSize: "11px",
+      color: "#64748b"
+    }
+  }, "Only managers can change this list.")), snap && toMake.length === 0 && h("div", {
+    style: {
+      ...card,
+      color: "#4ade80",
+      fontWeight: "700"
+    }
+  }, "✅ Stock covers every pending order — nothing to manufacture."), (groupOn ? groupedList : [{
+    key: "",
+    items: shown
+  }]).map(g => h(React.Fragment, {
+    key: g.key || "all"
+  }, groupOn && h("div", {
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "baseline",
+      margin: "14px 2px 6px",
+      paddingBottom: "4px",
+      borderBottom: "1px solid #334155"
+    }
+  }, h("span", {
+    style: {
+      fontSize: "13px",
+      fontWeight: "800",
+      color: "#93c5fd"
+    }
+  }, g.key, " ", h("span", {
+    style: {
+      color: "#64748b",
+      fontWeight: "600",
+      fontSize: "11px"
+    }
+  }, "· ", g.items.length, " size", g.items.length > 1 ? "s" : "")), h("span", {
+    style: {
+      fontSize: "12px",
+      fontWeight: "800",
+      color: "#fbbf24"
+    }
+  }, Object.keys(g.vol).length ? Object.entries(g.vol).map(([u, v]) => fmt(v) + " " + u).join(" · ") : fmt(g.short))), g.items.map(x => {
+    const isOpen = !!open[x.name];
+    return h("div", {
+      key: x.name,
+      style: {
+        ...card,
+        borderLeft: "3px solid #ef4444",
+        padding: "9px 12px",
+        marginBottom: "6px"
+      }
+    }, h("div", {
+      onClick: () => setOpen({
+        ...open,
+        [x.name]: !isOpen
+      }),
+      style: {
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        gap: "10px",
+        cursor: "pointer",
+        flexWrap: "wrap"
+      }
+    }, h("div", {
+      style: {
+        minWidth: 0,
+        flex: "1 1 220px"
+      }
+    }, h("div", {
+      style: {
+        fontSize: "13px",
+        fontWeight: "700",
+        color: "#f1f5f9"
+      }
+    }, x.name), h("div", {
+      style: {
+        fontSize: "11px",
+        color: "#64748b"
+      }
+    }, "Pending orders ", fmt(x.need), x.inDisp > 0 ? " (incl. " + fmt(x.inDisp) + " in Dispatch Today)" : "", " · In stock ", fmt(x.stock), x.negInTally ? " (negative in Tally)" : "")), h("div", {
+      style: {
+        textAlign: "right"
+      }
+    }, h("div", {
+      style: {
+        fontSize: "18px",
+        fontWeight: "900",
+        color: "#f87171"
+      }
+    }, "Make ", fmt(x.short)), x.pack && h("div", {
+      style: {
+        fontSize: "10px",
+        color: "#fbbf24"
+      }
+    }, fmt(x.pack.v * x.short), " ", x.pack.unit))), isOpen && h("div", {
+      style: {
+        marginTop: "7px",
+        borderTop: "1px solid #1e293b",
+        paddingTop: "6px"
+      }
+    }, x.who.map((w, i) => h("div", {
+      key: i,
+      style: {
+        display: "flex",
+        justifyContent: "space-between",
+        fontSize: "11px",
+        color: "#94a3b8",
+        padding: "2px 0"
+      }
+    }, h("span", null, w.party, " · ", w.voucher, w.hold ? " · 🔒 on hold" : ""), h("b", {
+      style: {
+        color: "#e2e8f0"
+      }
+    }, fmt(w.qty))))));
+  }))), snap && unmatched.length > 0 && h("details", {
+    style: {
+      ...card,
+      marginTop: "12px"
+    }
+  }, h("summary", {
+    style: {
+      cursor: "pointer",
+      fontSize: "12px",
+      fontWeight: "700",
+      color: "#94a3b8"
+    }
+  }, "❓ ", unmatched.length, " pending products are not in the stock file (name differs, or not stocked in Tally)"), unmatched.map(x => h("div", {
+    key: x.name,
+    style: {
+      fontSize: "11px",
+      color: "#94a3b8",
+      padding: "2px 0"
+    }
+  }, x.name, " — pending ", fmt(x.pending + x.inDisp)))));
+}
+
+// ── Grinding log: one entry per grinding run, filled in by the supervisor at shift end ──
+
+// ── New products arriving in an order file: add them everywhere automatically ──
+// "SYN BLACK 4 L" → "SYN BLACK" (BOM / batch / grinding lists are per product, not per pack)
+const productFamilyOf = name => String(name || "").replace(/[\s(]*\(?\s*\d+(?:\.\d+)?\s*(?:ltr|lt|litre|l|kg|k|gm|g|ml)\s*\)?\s*$/i, "").replace(/[\s(]+$/, "").replace(/\s+/g, " ").trim() || String(name || "").trim();
+const guessPackFromName = name => {
+  const m = String(name || "").match(/(\d+(?:\.\d+)?)\s*(ltr|litre|lt|l|ml|kg|gm|g)\b/i);
+  const l = String(name || "").toLowerCase();
+  const packType = l.includes("2pk") || l.includes("2 pk") || l.includes("combo") || l.includes("twin") ? "Two Pack" : "Single Pack";
+  if (!m) return {
+    size: 0,
+    unit: "L",
+    packType
+  };
+  const n = parseFloat(m[1]),
+    u = m[2].toLowerCase();
+  if (u === "ml") return {
+    size: n / 1000,
+    unit: "L",
+    packType
+  };
+  if (u === "gm" || u === "g") return {
+    size: n / 1000,
+    unit: "kg",
+    packType
+  };
+  if (u === "kg") return {
+    size: n,
+    unit: "kg",
+    packType
+  };
+  return {
+    size: n,
+    unit: "L",
+    packType
+  };
+};
+const guessBatchCategory = name => {
+  const l = String(name || "").toLowerCase();
+  if (/\bpu\b|polyurethane/.test(l)) return "PU";
+  if (/epoxy/.test(l)) return "Epoxy";
+  if (/primer/.test(l)) return "Primer";
+  if (/anti.?corro/.test(l)) return "Anti-corrosive";
+  if (/enamel|syn\b|synthetic|superfast|gloss/.test(l)) return "Enamel";
+  return "Other";
+};
+// Adds every product that isn't known yet to the FG catalogue (so FG stock, orders, grinding,
+// To-Manufacture and stock sync all see it) and its product family to Settings → Products
+// (so batches and BOM can pick it). Pack size is read from the name; tins/carton stays blank
+// and the product is flagged "needsDetails" until HO fills it in.
+const autoAddNewProducts = async (names, userEmail) => {
+  const result = {
+    added: [],
+    families: []
+  };
+  const uniq = [...new Set((names || []).map(n => String(n || "").trim()).filter(Boolean))];
+  if (!uniq.length) return result;
+  const snap = await C("fg_products").get();
+  const have = new Set(snap.docs.map(d => normalize(d.data().name || "")));
+  for (const name of uniq) {
+    if (have.has(normalize(name))) continue;
+    const g = guessPackFromName(name);
+    await C("fg_products").add({
+      name,
+      size: g.size,
+      unit: g.unit,
+      tinsPerCarton: 0,
+      packType: g.packType,
+      category: "Paint (Single)",
+      needsDetails: true,
+      autoAdded: true,
+      importedAt: today(),
+      addedBy: userEmail,
+      _createdAt: ts()
+    });
+    have.add(normalize(name));
+    result.added.push(name);
+  }
+  if (result.added.length) {
+    try {
+      const ref = C("settings").doc("products");
+      const ps = await ref.get();
+      const cur = ps.exists && ps.data().products || DEFAULT_PRODUCTS;
+      const known = new Set(Object.values(cur).flatMap(arr => (arr || []).map(x => normalize(typeof x === "string" ? x : x && x.name || ""))));
+      const next = {
+        ...cur
+      };
+      for (const name of result.added) {
+        const fam = productFamilyOf(name);
+        if (!fam || known.has(normalize(fam))) continue;
+        const cat = guessBatchCategory(fam);
+        next[cat] = [...(next[cat] || []), {
+          name: fam,
+          unit: "L"
+        }];
+        known.add(normalize(fam));
+        result.families.push(fam + " → " + cat);
+      }
+      if (result.families.length) await ref.set({
+        products: next
+      }, {
+        merge: true
+      });
+    } catch (e) {/* catalogue is already updated; batch list can be added in Settings */}
+  }
+  return result;
+};
+
+function IncidentTab({
+  user,
+  showToast,
+  isAdmin,
+  canViewAll,
+  canAdd
+}) {
+  const h = React.createElement;
+  const DEF_TYPES = ["Theft / stolen on road", "Leakage in factory (filling / handling)", "Material not dispatched (invoice made)", "Wrong material dispatched", "Damage in transit", "Other"];
+  const ROLES = [{
+    k: "responsible",
+    l: "Responsible",
+    c: "#f87171"
+  }, {
+    k: "involved",
+    l: "Involved",
+    c: "#fbbf24"
+  }, {
+    k: "notfault",
+    l: "Not at fault",
+    c: "#4ade80"
+  }];
+  const roleOf = k => ROLES.find(r => r.k === k) || ROLES[1];
+  const fyOf = d => {
+    const y = parseInt(String(d || "").slice(0, 4)),
+      m = parseInt(String(d || "").slice(5, 7));
+    if (!y) return 0;
+    return m >= 4 ? y : y - 1;
+  };
+  const fyLabel = fy => fy ? fy + "-" + String(fy + 1).slice(2) : "—";
+  const [cfg, setCfg] = useState({
+    employees: [],
+    types: DEF_TYPES
+  });
+  const [items, setItems] = useState([]);
+  const [view, setView] = useState("log"); // log | summary | setup
+  const [fy, setFy] = useState(fyOf(new Date().toISOString().slice(0, 10)));
+  const [typeF, setTypeF] = useState("");
+  const [empF, setEmpF] = useState("");
+  const [openId, setOpenId] = useState(null);
+  const [form, setForm] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [pick, setPick] = useState({
+    name: "",
+    role: "responsible"
+  });
+  const [newEmp, setNewEmp] = useState("");
+  const [newType, setNewType] = useState("");
+  const [custNames, setCustNames] = useState([]);
+  const [custLoaded, setCustLoaded] = useState(false);
+  // customer names already in the system (from orders) — loaded once, only when the form is first opened
+  useEffect(() => {
+    if (!form || custLoaded) return;
+    setCustLoaded(true);
+    C("orders").get().then(s => setCustNames([...new Set(s.docs.map(d => String(d.data().partyName || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)))).catch(() => {});
+  }, [!!form]);
+  useEffect(() => {
+    return C("incident_config").doc("main").onSnapshot(d => {
+      if (d.exists) {
+        const x = d.data();
+        setCfg({
+          employees: Array.isArray(x.employees) ? x.employees : [],
+          types: Array.isArray(x.types) && x.types.length ? x.types : DEF_TYPES
+        });
+      }
+    }, () => {});
+  }, []);
+  useEffect(() => {
+    const q = canViewAll ? C("incident_reports") : C("incident_reports").where("addedBy", "==", user.email);
+    return q.onSnapshot(s => setItems(s.docs.map(d => ({
+      id: d.id,
+      ...d.data()
+    }))), e => showToast("Could not read incident reports: " + e.message, "error"));
+  }, [canViewAll]);
+  const saveCfg = async next => {
+    setCfg(next);
+    try {
+      await C("incident_config").doc("main").set({
+        ...next,
+        by: user.email,
+        at: new Date().toISOString()
+      });
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+  };
+  const nrm = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const allCustomers = [...new Set([...custNames, ...items.map(i => i.customerName).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
+  const allEmployees = [...new Set([...cfg.employees, ...items.flatMap(i => (i.employees || []).map(e => e.name))].filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const fyList = [...new Set([fyOf(new Date().toISOString().slice(0, 10)), ...items.map(i => fyOf(i.date))].filter(Boolean))].sort((a, b) => b - a);
+  const shown = items.filter(i => (fy === 0 || fyOf(i.date) === fy) && (!typeF || i.type === typeF) && (!empF || (i.employees || []).some(e => e.name === empF))).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const fmtD = d => d ? new Date(d + "T12:00:00").toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric"
+  }) : "";
+  const qtyStr = i => i.qty ? i.qty + " " + (i.unit || "") : "";
+  const card = {
+    background: "#0b1220",
+    border: "1px solid #1e293b",
+    borderRadius: "10px",
+    padding: "12px 14px",
+    marginBottom: "10px"
+  };
+  const btn = {
+    background: "#1e293b",
+    border: "1px solid #334155",
+    borderRadius: "7px",
+    padding: "6px 12px",
+    color: "#e2e8f0",
+    fontSize: "12px",
+    fontWeight: "700",
+    cursor: "pointer"
+  };
+  const inp = {
+    width: "100%",
+    background: "#080d18",
+    border: "1px solid #1e293b",
+    borderRadius: "7px",
+    padding: "8px 10px",
+    color: "#e2e8f0",
+    fontSize: "13px",
+    boxSizing: "border-box"
+  };
+  const lbl = {
+    fontSize: "11px",
+    color: "#64748b",
+    fontWeight: "700",
+    marginBottom: "4px",
+    display: "block"
+  };
+  const blank = () => ({
+    id: null,
+    date: new Date().toISOString().slice(0, 10),
+    type: cfg.types[0] || "",
+    customerName: "",
+    noCustomer: false,
+    invoiceNo: "",
+    place: "",
+    product: "",
+    qty: "",
+    unit: "kg",
+    employees: [],
+    description: "",
+    action: "",
+    files: []
+  });
+  const addPick = () => {
+    const raw = pick.name.trim().replace(/\s+/g, " ");
+    if (!raw) return;
+    const known = allEmployees.find(n => nrm(n) === nrm(raw));
+    const name = known || raw;
+    if (form.employees.some(e => nrm(e.name) === nrm(name))) {
+      showToast(name + " is already on this report", "error");
+      return;
+    }
+    setForm({
+      ...form,
+      employees: [...form.employees, {
+        name,
+        role: pick.role
+      }]
+    });
+    setPick({
+      name: "",
+      role: pick.role
+    });
+  };
+  const save = async () => {
+    if (!form.date) {
+      showToast("Enter the date of the incident", "error");
+      return;
+    }
+    if (!form.type) {
+      showToast("Choose the type of incident", "error");
+      return;
+    }
+    if (!form.description.trim()) {
+      showToast("Describe what happened", "error");
+      return;
+    }
+    // a name typed in the box but not yet added would be silently lost
+    let emps = form.employees;
+    const raw = pick.name.trim();
+    if (raw && !emps.some(e => nrm(e.name) === nrm(raw))) {
+      const known = allEmployees.find(n => nrm(n) === nrm(raw));
+      emps = [...emps, {
+        name: known || raw,
+        role: pick.role
+      }];
+    }
+    setSaving(true);
+    try {
+      const doc = san({
+        date: form.date,
+        type: form.type,
+        customerName: form.noCustomer ? "" : form.customerName.trim(),
+        noCustomer: !!form.noCustomer,
+        invoiceNo: form.invoiceNo.trim(),
+        place: form.place.trim(),
+        product: form.product.trim(),
+        qty: form.qty === "" ? "" : String(form.qty).trim(),
+        unit: form.unit,
+        employees: emps,
+        description: form.description.trim(),
+        action: form.action.trim(),
+        files: form.files || []
+      });
+      if (form.id) {
+        await C("incident_reports").doc(form.id).update({
+          ...doc,
+          editedBy: user.email,
+          editedAt: new Date().toISOString()
+        });
+      } else {
+        await C("incident_reports").add({
+          ...doc,
+          addedBy: user.email,
+          addedAt: new Date().toISOString(),
+          _createdAt: ts()
+        });
+      }
+      const fresh = emps.map(e => e.name).filter(n => !cfg.employees.some(x => nrm(x) === nrm(n)));
+      if (fresh.length) await C("incident_config").doc("main").set({
+        employees: [...cfg.employees, ...fresh],
+        types: cfg.types,
+        by: user.email,
+        at: new Date().toISOString()
+      });
+      showToast(form.id ? "Incident report updated" : "Incident report saved");
+      setForm(null);
+      setPick({
+        name: "",
+        role: "responsible"
+      });
+    } catch (e) {
+      showToast("Could not save: " + e.message, "error");
+    }
+    setSaving(false);
+  };
+  const dl = (name, rows) => {
+    const csv = rows.map(r => r.map(v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"').join(",")).join("\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], {
+      type: "text/csv"
+    }));
+    a.download = name;
+    a.click();
+  };
+  // ── per-employee summary for the chosen year (only people actually named on a report) ──
+  const sum = {};
+  shown.forEach(i => (i.employees || []).forEach(e => {
+    const s = sum[e.name] = sum[e.name] || {
+      name: e.name,
+      responsible: 0,
+      involved: 0,
+      notfault: 0,
+      qty: {},
+      types: {}
+    };
+    s[e.role] = (s[e.role] || 0) + 1;
+    if (e.role === "responsible") {
+      s.types[i.type] = (s.types[i.type] || 0) + 1;
+      const q = parseFloat(i.qty);
+      if (q) s.qty[i.unit || ""] = (s.qty[i.unit || ""] || 0) + q;
+    }
+  }));
+  const sumRows = Object.values(sum).sort((a, b) => b.responsible - a.responsible || b.involved - a.involved || a.name.localeCompare(b.name));
+  const qtyObj = o => Object.keys(o).length ? Object.entries(o).map(([u, v]) => Math.round(v * 100) / 100 + " " + u).join(" · ") : "—";
+  const exportLog = () => dl("Incident_reports_FY" + fyLabel(fy) + ".csv", [["Date", "Type", "Customer", "Invoice", "Place", "Product", "Qty", "Unit", "Responsible", "Involved", "Not at fault", "What happened", "Action taken", "Added by"]].concat(shown.map(i => {
+    const by = k => (i.employees || []).filter(e => e.role === k).map(e => e.name).join("; ");
+    return [i.date, i.type, i.customerName, i.invoiceNo, i.place, i.product, i.qty, i.unit, by("responsible"), by("involved"), by("notfault"), i.description, i.action, i.addedBy];
+  })));
+  const exportSum = () => dl("Incident_summary_by_employee_FY" + fyLabel(fy) + ".csv", [["Employee", "Responsible", "Involved", "Not at fault", "Quantity lost (as responsible)", "Types (as responsible)"]].concat(sumRows.map(s => [s.name, s.responsible, s.involved, s.notfault, qtyObj(s.qty), Object.entries(s.types).map(([t, n]) => t + " x" + n).join("; ")])));
+  const tabBtn = (k, label) => h("button", {
+    key: k,
+    onClick: () => setView(k),
+    style: {
+      ...btn,
+      background: view === k ? "#1e3a5f" : "#0b1220",
+      color: view === k ? "#93c5fd" : "#64748b"
+    }
+  }, label);
+  const chip = (e, i, removable) => h("span", {
+    key: i,
+    style: {
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "5px",
+      background: "#0f172a",
+      border: "1px solid " + roleOf(e.role).c + "88",
+      color: roleOf(e.role).c,
+      borderRadius: "999px",
+      padding: "3px 10px",
+      fontSize: "12px",
+      fontWeight: "700",
+      marginRight: "6px",
+      marginBottom: "4px"
+    }
+  }, e.name, " · ", roleOf(e.role).l, removable && h("span", {
+    style: {
+      cursor: "pointer",
+      color: "#94a3b8"
+    },
+    onClick: () => setForm({
+      ...form,
+      employees: form.employees.filter((_, x) => x !== i)
+    })
+  }, "✕"));
+  // ── form ──
+  const renderForm = () => h("div", {
+    style: {
+      ...card,
+      border: "1px solid #334155"
+    }
+  }, h("div", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      marginBottom: "10px"
+    }
+  }, form.id ? "✏️ Edit incident report" : "🚨 New incident report"), h("div", {
+    style: {
+      display: "grid",
+      gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))",
+      gap: "10px"
+    }
+  }, h("div", null, h("label", {
+    style: lbl
+  }, "Date of incident *"), h("input", {
+    type: "date",
+    value: form.date,
+    onChange: e => setForm({
+      ...form,
+      date: e.target.value
+    }),
+    style: inp
+  })), h("div", null, h("label", {
+    style: lbl
+  }, "Type *"), h("select", {
+    value: form.type,
+    onChange: e => setForm({
+      ...form,
+      type: e.target.value
+    }),
+    style: inp
+  }, cfg.types.map(t => h("option", {
+    key: t,
+    value: t
+  }, t)))), h("div", null, h("label", {
+    style: lbl
+  }, "Customer name"), form.noCustomer ? h("div", {
+    style: {
+      ...inp,
+      color: "#64748b"
+    }
+  }, "No customer involved") : h("input", {
+    list: "incCustList",
+    value: form.customerName,
+    onChange: e => setForm({
+      ...form,
+      customerName: e.target.value
+    }),
+    placeholder: "Pick from the list or type a new name",
+    style: inp
+  }), h("datalist", {
+    id: "incCustList"
+  }, allCustomers.map(n => h("option", {
+    key: n,
+    value: n
+  }))), h("label", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: "6px",
+      fontSize: "11.5px",
+      color: "#94a3b8",
+      marginTop: "5px",
+      cursor: "pointer"
+    }
+  }, h("input", {
+    type: "checkbox",
+    checked: !!form.noCustomer,
+    onChange: e => setForm({
+      ...form,
+      noCustomer: e.target.checked,
+      customerName: e.target.checked ? "" : form.customerName
+    })
+  }), "No customer involved (e.g. factory leakage)")), h("div", null, h("label", {
+    style: lbl
+  }, "Invoice / order no."), h("input", {
+    value: form.invoiceNo,
+    onChange: e => setForm({
+      ...form,
+      invoiceNo: e.target.value
+    }),
+    style: inp
+  })), h("div", null, h("label", {
+    style: lbl
+  }, "Place / vehicle"), h("input", {
+    value: form.place,
+    onChange: e => setForm({
+      ...form,
+      place: e.target.value
+    }),
+    placeholder: "e.g. tempo MH-04…, Panvel road, filling area",
+    style: inp
+  })), h("div", null, h("label", {
+    style: lbl
+  }, "Product"), h("input", {
+    value: form.product,
+    onChange: e => setForm({
+      ...form,
+      product: e.target.value
+    }),
+    style: inp
+  })), h("div", null, h("label", {
+    style: lbl
+  }, "Quantity involved"), h("div", {
+    style: {
+      display: "flex",
+      gap: "6px"
+    }
+  }, h("input", {
+    type: "number",
+    step: "any",
+    value: form.qty,
+    onChange: e => setForm({
+      ...form,
+      qty: e.target.value
+    }),
+    style: inp
+  }), h("select", {
+    value: form.unit,
+    onChange: e => setForm({
+      ...form,
+      unit: e.target.value
+    }),
+    style: {
+      ...inp,
+      width: "90px"
+    }
+  }, ["kg", "L", "tins", "cartons", "nos"].map(u => h("option", {
+    key: u
+  }, u)))))), h("div", {
+    style: {
+      marginTop: "12px"
+    }
+  }, h("label", {
+    style: lbl
+  }, "Employees involved (add as many as needed)"), form.employees.length > 0 && h("div", {
+    style: {
+      marginBottom: "6px"
+    }
+  }, form.employees.map((e, i) => chip(e, i, true))), h("div", {
+    style: {
+      display: "flex",
+      gap: "6px",
+      flexWrap: "wrap"
+    }
+  }, h("input", {
+    list: "incEmpList",
+    value: pick.name,
+    onChange: e => setPick({
+      ...pick,
+      name: e.target.value
+    }),
+    onKeyDown: e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addPick();
+      }
+    },
+    placeholder: "Pick a saved name or type a new one",
+    style: {
+      ...inp,
+      flex: "1 1 200px",
+      width: "auto"
+    }
+  }), h("datalist", {
+    id: "incEmpList"
+  }, allEmployees.map(n => h("option", {
+    key: n,
+    value: n
+  }))), h("select", {
+    value: pick.role,
+    onChange: e => setPick({
+      ...pick,
+      role: e.target.value
+    }),
+    style: {
+      ...inp,
+      width: "150px"
+    }
+  }, ROLES.map(r => h("option", {
+    key: r.k,
+    value: r.k
+  }, r.l))), h("button", {
+    onClick: addPick,
+    style: btn
+  }, "+ Add person")), h("div", {
+    style: {
+      fontSize: "10.5px",
+      color: "#475569",
+      marginTop: "4px"
+    }
+  }, "New names are saved automatically and appear in the list next time. Only “Responsible” counts as a mistake in the year-end summary.")), h("div", {
+    style: {
+      marginTop: "12px"
+    }
+  }, h("label", {
+    style: lbl
+  }, "What happened *"), h("textarea", {
+    rows: 3,
+    value: form.description,
+    onChange: e => setForm({
+      ...form,
+      description: e.target.value
+    }),
+    style: {
+      ...inp,
+      resize: "vertical"
+    }
+  })), h("div", {
+    style: {
+      marginTop: "10px"
+    }
+  }, h("label", {
+    style: lbl
+  }, "Action taken / follow-up"), h("textarea", {
+    rows: 2,
+    value: form.action,
+    onChange: e => setForm({
+      ...form,
+      action: e.target.value
+    }),
+    style: {
+      ...inp,
+      resize: "vertical"
+    }
+  })), h("div", {
+    style: {
+      marginTop: "10px"
+    }
+  }, h("label", {
+    style: lbl
+  }, "Photos"), h(FileAttachment, {
+    folder: "incidents",
+    existingFiles: form.files || [],
+    onFilesChange: f => setForm({
+      ...form,
+      files: f
+    }),
+    maxFiles: 5
+  })), h("div", {
+    style: {
+      display: "flex",
+      gap: "8px",
+      marginTop: "14px"
+    }
+  }, h("button", {
+    onClick: save,
+    disabled: saving,
+    style: {
+      ...btn,
+      background: "#166534",
+      borderColor: "#16a34a",
+      padding: "8px 18px"
+    }
+  }, saving ? "Saving…" : "Save report"), h("button", {
+    onClick: () => setForm(null),
+    style: btn
+  }, "Cancel")));
+  // ── log ──
+  const renderLog = () => h("div", null, shown.length === 0 && h("div", {
+    style: {
+      ...card,
+      color: "#64748b",
+      textAlign: "center"
+    }
+  }, "No incident reports for this selection."), shown.map(i => {
+    const open = openId === i.id;
+    return h("div", {
+      key: i.id,
+      style: card
+    }, h("div", {
+      onClick: () => setOpenId(open ? null : i.id),
+      style: {
+        cursor: "pointer"
+      }
+    }, h("div", {
+      style: {
+        display: "flex",
+        justifyContent: "space-between",
+        gap: "8px",
+        flexWrap: "wrap"
+      }
+    }, h("div", {
+      style: {
+        fontWeight: "800",
+        color: "#f1f5f9",
+        fontSize: "13.5px"
+      }
+    }, i.type), h("div", {
+      style: {
+        fontSize: "12px",
+        color: "#94a3b8"
+      }
+    }, fmtD(i.date))), h("div", {
+      style: {
+        fontSize: "12px",
+        color: "#94a3b8",
+        margin: "3px 0 6px"
+      }
+    }, [i.customerName, i.product, qtyStr(i), i.invoiceNo && "Inv " + i.invoiceNo].filter(Boolean).join(" · ")), h("div", null, (i.employees || []).map((e, x) => chip(e, x, false)))), open && h("div", {
+      style: {
+        marginTop: "8px",
+        borderTop: "1px solid #1e293b",
+        paddingTop: "8px",
+        fontSize: "12.5px",
+        color: "#cbd5e1",
+        lineHeight: 1.6
+      }
+    }, i.place && h("div", null, h("b", null, "Place / vehicle: "), i.place), h("div", null, h("b", null, "What happened: "), i.description), i.action && h("div", null, h("b", null, "Action taken: "), i.action), (i.files || []).length > 0 && h("div", {
+      style: {
+        marginTop: "6px"
+      }
+    }, h(FileAttachment, {
+      existingFiles: i.files,
+      readOnly: true,
+      onFilesChange: () => {}
+    })), h("div", {
+      style: {
+        fontSize: "10.5px",
+        color: "#475569",
+        marginTop: "6px"
+      }
+    }, "Entered by ", i.addedBy, i.editedBy ? " · last edited by " + i.editedBy : ""), isAdmin && h("button", {
+      onClick: () => {
+        setForm({
+          ...blank(),
+          ...i,
+          qty: i.qty || "",
+          unit: i.unit || "kg",
+          files: i.files || [],
+          employees: i.employees || []
+        });
+        window.scrollTo({
+          top: 0,
+          behavior: "smooth"
+        });
+      },
+      style: {
+        ...btn,
+        marginTop: "8px"
+      }
+    }, "✏️ Edit")));
+  }));
+  // ── summary ──
+  const renderSummary = () => h("div", null, h("div", {
+    style: {
+      background: "#1c1407",
+      border: "1px solid #78350f",
+      borderRadius: "8px",
+      padding: "8px 12px",
+      color: "#fcd34d",
+      fontSize: "11.5px",
+      marginBottom: "10px",
+      lineHeight: 1.5
+    }
+  }, "Read with care: a driver who makes more deliveries has more chances to be involved, and an incident marked “Not at fault” or “Involved” is not a mistake. Only “Responsible” is counted as one. Use this to start a conversation, not to decide on its own."), sumRows.length === 0 ? h("div", {
+    style: {
+      ...card,
+      color: "#64748b",
+      textAlign: "center"
+    }
+  }, "No employees on any report in this year yet.") : h("div", {
+    style: {
+      overflowX: "auto"
+    }
+  }, h("table", {
+    style: {
+      width: "100%",
+      borderCollapse: "collapse",
+      fontSize: "12.5px"
+    }
+  }, h("thead", null, h("tr", null, ["Employee", "Responsible", "Involved", "Not at fault", "Quantity lost (responsible)", "What kind (responsible)"].map(t => h("th", {
+    key: t,
+    style: {
+      textAlign: "left",
+      color: "#64748b",
+      padding: "6px 8px",
+      borderBottom: "1px solid #1e293b",
+      fontSize: "11px"
+    }
+  }, t)))), h("tbody", null, sumRows.map(s => h("tr", {
+    key: s.name,
+    style: {
+      borderBottom: "1px solid #111827"
+    }
+  }, h("td", {
+    style: {
+      padding: "7px 8px",
+      color: "#f1f5f9",
+      fontWeight: "700",
+      cursor: "pointer"
+    },
+    onClick: () => {
+      setEmpF(s.name);
+      setView("log");
+    }
+  }, s.name), h("td", {
+    style: {
+      padding: "7px 8px",
+      color: s.responsible ? "#f87171" : "#64748b",
+      fontWeight: "800"
+    }
+  }, s.responsible), h("td", {
+    style: {
+      padding: "7px 8px",
+      color: "#fbbf24"
+    }
+  }, s.involved), h("td", {
+    style: {
+      padding: "7px 8px",
+      color: "#4ade80"
+    }
+  }, s.notfault), h("td", {
+    style: {
+      padding: "7px 8px",
+      color: "#cbd5e1"
+    }
+  }, qtyObj(s.qty)), h("td", {
+    style: {
+      padding: "7px 8px",
+      color: "#94a3b8",
+      fontSize: "11.5px"
+    }
+  }, Object.entries(s.types).map(([t, n]) => t + " ×" + n).join(" · ") || "—")))))));
+  // ── setup ──
+  const renderSetup = () => h("div", null, h("div", {
+    style: card
+  }, h("div", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      marginBottom: "6px"
+    }
+  }, "Employees"), h("div", {
+    style: {
+      fontSize: "11px",
+      color: "#64748b",
+      marginBottom: "8px"
+    }
+  }, "Saved automatically when you use a new name on a report. Removing a name here only removes it from the drop-down; old reports keep it."), cfg.employees.map(n => h("span", {
+    key: n,
+    style: {
+      display: "inline-block",
+      background: "#0f172a",
+      border: "1px solid #334155",
+      borderRadius: "999px",
+      padding: "3px 10px",
+      fontSize: "12px",
+      color: "#e2e8f0",
+      marginRight: "6px",
+      marginBottom: "6px"
+    }
+  }, n, " ", h("span", {
+    style: {
+      cursor: "pointer",
+      color: "#94a3b8"
+    },
+    onClick: () => saveCfg({
+      ...cfg,
+      employees: cfg.employees.filter(x => x !== n)
+    })
+  }, "✕"))), h("div", {
+    style: {
+      display: "flex",
+      gap: "6px",
+      marginTop: "6px"
+    }
+  }, h("input", {
+    value: newEmp,
+    onChange: e => setNewEmp(e.target.value),
+    placeholder: "Add employee name",
+    style: inp
+  }), h("button", {
+    style: btn,
+    onClick: () => {
+      const n = newEmp.trim().replace(/\s+/g, " ");
+      if (n && !cfg.employees.some(x => nrm(x) === nrm(n))) saveCfg({
+        ...cfg,
+        employees: [...cfg.employees, n]
+      });
+      setNewEmp("");
+    }
+  }, "Add"))), h("div", {
+    style: card
+  }, h("div", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      marginBottom: "6px"
+    }
+  }, "Incident types"), cfg.types.map(n => h("span", {
+    key: n,
+    style: {
+      display: "inline-block",
+      background: "#0f172a",
+      border: "1px solid #334155",
+      borderRadius: "999px",
+      padding: "3px 10px",
+      fontSize: "12px",
+      color: "#e2e8f0",
+      marginRight: "6px",
+      marginBottom: "6px"
+    }
+  }, n, " ", h("span", {
+    style: {
+      cursor: "pointer",
+      color: "#94a3b8"
+    },
+    onClick: () => cfg.types.length > 1 && saveCfg({
+      ...cfg,
+      types: cfg.types.filter(x => x !== n)
+    })
+  }, "✕"))), h("div", {
+    style: {
+      display: "flex",
+      gap: "6px",
+      marginTop: "6px"
+    }
+  }, h("input", {
+    value: newType,
+    onChange: e => setNewType(e.target.value),
+    placeholder: "Add incident type",
+    style: inp
+  }), h("button", {
+    style: btn,
+    onClick: () => {
+      const n = newType.trim();
+      if (n && !cfg.types.includes(n)) saveCfg({
+        ...cfg,
+        types: [...cfg.types, n]
+      });
+      setNewType("");
+    }
+  }, "Add"))));
+  return h("div", null, h("div", {
+    style: {
+      display: "flex",
+      gap: "6px",
+      flexWrap: "wrap",
+      alignItems: "center",
+      marginBottom: "12px"
+    }
+  }, tabBtn("log", "📋 Reports"), canViewAll && tabBtn("summary", "👥 Year summary by employee"), isAdmin && tabBtn("setup", "⚙️ Setup"), canAdd && !form && h("button", {
+    onClick: () => {
+      setForm(blank());
+      setView("log");
+    },
+    style: {
+      ...btn,
+      marginLeft: "auto",
+      background: "#7f1d1d",
+      borderColor: "#b91c1c"
+    }
+  }, "+ New incident report")), view !== "setup" && h("div", {
+    style: {
+      display: "flex",
+      gap: "8px",
+      flexWrap: "wrap",
+      marginBottom: "12px",
+      alignItems: "center"
+    }
+  }, h("select", {
+    value: fy,
+    onChange: e => setFy(parseInt(e.target.value)),
+    style: {
+      ...inp,
+      width: "auto"
+    }
+  }, fyList.map(y => h("option", {
+    key: y,
+    value: y
+  }, "FY " + fyLabel(y))), h("option", {
+    value: 0
+  }, "All years")), view === "log" && h("select", {
+    value: typeF,
+    onChange: e => setTypeF(e.target.value),
+    style: {
+      ...inp,
+      width: "auto"
+    }
+  }, h("option", {
+    value: ""
+  }, "All types"), cfg.types.map(t => h("option", {
+    key: t,
+    value: t
+  }, t))), view === "log" && canViewAll && h("select", {
+    value: empF,
+    onChange: e => setEmpF(e.target.value),
+    style: {
+      ...inp,
+      width: "auto"
+    }
+  }, h("option", {
+    value: ""
+  }, "All employees"), allEmployees.map(n => h("option", {
+    key: n,
+    value: n
+  }, n))), canViewAll && h("button", {
+    onClick: view === "summary" ? exportSum : exportLog,
+    style: btn
+  }, "⬇ CSV"), h("span", {
+    style: {
+      fontSize: "11px",
+      color: "#475569"
+    }
+  }, "FY runs April–March")), form && renderForm(), view === "log" && renderLog(), view === "summary" && canViewAll && renderSummary(), view === "setup" && isAdmin && renderSetup());
+}
+
+function GrindingTab({
+  user,
+  showToast,
+  canAdd,
+  canManage
+}) {
+  const h = React.createElement;
+  const localDay = (d = new Date()) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  const addDays = (s, n) => {
+    const d = new Date(s + "T12:00:00");
+    d.setDate(d.getDate() + n);
+    return localDay(d);
+  };
+  const DEF = {
+    machines: ["Mill 1", "Mill 2", "Mill 3"],
+    operators: [],
+    reasons: ["Power cut", "Machine breakdown", "Waiting for material", "Waiting for QC / shade approval", "Changeover / cleaning", "Waiting for operator", "Other"]
+  };
+  const [cfg, setCfg] = useState(DEF);
+  const [runs, setRuns] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [view, setView] = useState("log"); // log | reports | setup
+  const [range, setRange] = useState("7");
+  const [fromD, setFromD] = useState(addDays(localDay(), -6));
+  const [toD, setToD] = useState(localDay());
+  const [machineF, setMachineF] = useState("");
+  const [groupBatch, setGroupBatch] = useState(false);
+  const [form, setForm] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [newItem, setNewItem] = useState({
+    machines: "",
+    operators: "",
+    reasons: ""
+  });
+  const pickRange = r => {
+    setRange(r);
+    const t = localDay();
+    if (r === "1") {
+      setFromD(t);
+      setToD(t);
+    } else if (r === "7" || r === "30") {
+      setFromD(addDays(t, -(parseInt(r) - 1)));
+      setToD(t);
+    } else if (r === "month") {
+      setFromD(t.slice(0, 8) + "01");
+      setToD(t);
+    }
+  };
+  useEffect(() => {
+    const u1 = C("grinding_config").doc("main").onSnapshot(d => {
+      if (d.exists) {
+        const x = d.data();
+        setCfg({
+          machines: Array.isArray(x.machines) ? x.machines : DEF.machines,
+          operators: Array.isArray(x.operators) ? x.operators : [],
+          reasons: Array.isArray(x.reasons) && x.reasons.length ? x.reasons : DEF.reasons
+        });
+      }
+    }, () => {});
+    const u2 = C("fg_products").onSnapshot(s => setProducts(s.docs.map(d => d.data().name || "")), () => {});
+    return () => {
+      u1();
+      u2();
+    };
+  }, []);
+  useEffect(() => {
+    return C("grinding_runs").where("date", ">=", fromD).onSnapshot(s => setRuns(s.docs.map(d => ({
+      id: d.id,
+      ...d.data()
+    }))), e => showToast("Could not read grinding entries: " + e.message, "error"));
+  }, [fromD]);
+  const saveCfg = async next => {
+    setCfg(next);
+    try {
+      await C("grinding_config").doc("main").set({
+        ...next,
+        by: user.email,
+        at: new Date().toISOString()
+      });
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+  };
+  // "SYN BLACK POPULAR 4 L" → "SYN BLACK POPULAR" (grinding is done per product, not per pack size)
+  const familyOf = name => String(name || "").replace(/[\s(]*\(?\s*\d+(?:\.\d+)?\s*(?:ltr|lt|l|kg|k|gm|g|ml)\s*\)?\s*$/i, "").replace(/[\s(]+$/, "").replace(/\s+/g, " ").trim();
+  const nrm = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const catalogue = [...new Set(products.map(familyOf).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const productNames = [...new Set([...catalogue, ...runs.map(r => r.product).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
+  const operatorNames = [...new Set([...cfg.operators, ...runs.map(r => r.operator).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
+  const toMin = t => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(t || "");
+    return m ? parseInt(m[1]) * 60 + parseInt(m[2]) : null;
+  };
+  const spanMin = (s, e) => {
+    const a = toMin(s),
+      b = toMin(e);
+    if (a == null || b == null || a === b) return null;
+    return b > a ? b - a : b + 1440 - a; // finishing after midnight is fine
+  };
+  // the time boxes follow the phone's 12-hour clock, so show times the same way everywhere
+  const t12 = t => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(t || "");
+    if (!m) return t || "";
+    const hh = parseInt(m[1]);
+    return (hh % 12 || 12) + ":" + m[2] + " " + (hh < 12 ? "AM" : "PM");
+  };
+  const sessText = r => (r.sessions && r.sessions.length ? r.sessions : [{
+    date: r.date,
+    start: r.start,
+    end: r.end
+  }]).map((x, i, arr) => (i === 0 || x.date !== arr[i - 1].date ? new Date(x.date + "T12:00:00").toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short"
+  }) + " " : "") + t12(x.start) + " – " + t12(x.end)).join(" + ");
+  const dur = m => m == null || isNaN(m) ? "—" : Math.floor(m / 60) + "h " + String(Math.round(m % 60)).padStart(2, "0") + "m";
+  const fmt = n => Math.round(n * 100) / 100;
+  const qtyText = o => Object.keys(o).length ? Object.entries(o).map(([u, v]) => fmt(v) + " " + u).join(" · ") : "—";
+  const card = {
+    background: "#0b1220",
+    border: "1px solid #1e293b",
+    borderRadius: "10px",
+    padding: "12px 14px",
+    marginBottom: "10px"
+  };
+  const btn = {
+    background: "#1e293b",
+    border: "1px solid #334155",
+    borderRadius: "7px",
+    padding: "6px 12px",
+    color: "#e2e8f0",
+    fontSize: "12px",
+    fontWeight: "700",
+    cursor: "pointer"
+  };
+  const lbl = {
+    fontSize: "11px",
+    color: "#64748b",
+    fontWeight: "700",
+    marginBottom: "4px",
+    display: "block"
+  };
+  const shown = runs.filter(r => r.date >= fromD && r.date <= toD && (!machineF || r.machine === machineF)).sort((a, b) => (b.date + (b.start || "")).localeCompare(a.date + (a.start || "")));
+
+  // ── entry form ──
+  const blank = () => ({
+    id: null,
+    sessions: [{
+      date: localDay(),
+      start: "",
+      end: ""
+    }],
+    machine: cfg.machines[0] || "",
+    product: "",
+    batchNo: "",
+    parts: "1",
+    qty: "",
+    unit: "kg",
+    operator: "",
+    delays: [],
+    notes: ""
+  });
+  const editRun = r => setForm({
+    id: r.id,
+    sessions: (r.sessions && r.sessions.length ? r.sessions : [{
+      date: r.date,
+      start: r.start || "",
+      end: r.end || ""
+    }]).map(x => ({
+      date: x.date,
+      start: x.start || "",
+      end: x.end || ""
+    })),
+    machine: r.machine || "",
+    product: r.product || "",
+    batchNo: r.batchNo || "",
+    parts: String(r.parts || (r.isPart ? 2 : 1)),
+    qty: String(r.qty == null ? "" : r.qty),
+    unit: r.unit || "kg",
+    operator: r.operator || "",
+    delays: (r.delays || []).map(d => ({
+      min: String(d.min),
+      reason: d.reason
+    })),
+    notes: r.notes || ""
+  });
+  const save = async () => {
+    const f = form;
+    if (!f.machine) return showToast("Pick the machine", "error");
+    if (!f.product.trim()) return showToast("Enter the product", "error");
+    const q = parseFloat(f.qty);
+    if (!(q > 0)) return showToast("Enter the quantity ground", "error");
+    if (!f.sessions.length) return showToast("Add at least one time slot", "error");
+    let gross = 0;
+    for (const x of f.sessions) {
+      const m = x.date ? spanMin(x.start, x.end) : null;
+      if (m == null) return showToast("Enter a date, start and end time for every time slot (start and end can't be the same)", "error");
+      gross += m;
+    }
+    const sess = [...f.sessions].sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)).map(x => ({
+      date: x.date,
+      start: x.start,
+      end: x.end,
+      min: spanMin(x.start, x.end)
+    }));
+    const parts = Math.max(1, parseInt(f.parts) || 1);
+    const delays = f.delays.filter(d => parseFloat(d.min) > 0).map(d => ({
+      min: Math.round(parseFloat(d.min)),
+      reason: d.reason || "Other"
+    }));
+    const delayMin = delays.reduce((a, d) => a + d.min, 0);
+    if (delayMin > gross) return showToast("Delays (" + delayMin + " min) are longer than the run (" + gross + " min)", "error");
+    setSaving(true);
+    try {
+      const doc = {
+        date: sess[0].date,
+        sessions: sess,
+        parts,
+        machine: f.machine,
+        product: f.product.trim(),
+        productKey: nrm(f.product),
+        inCatalogue: catalogue.some(c => nrm(c) === nrm(f.product)),
+        batchNo: f.batchNo.trim(),
+        qty: q,
+        unit: f.unit,
+        start: sess[0].start,
+        end: sess[0].end,
+        grossMin: gross,
+        delays,
+        delayMin,
+        netMin: gross - delayMin,
+        operator: f.operator.trim(),
+        notes: f.notes.trim()
+      };
+      if (f.id) await C("grinding_runs").doc(f.id).update({
+        ...doc,
+        updatedBy: user.email,
+        updatedAt: ts()
+      });else await C("grinding_runs").add({
+        ...doc,
+        createdBy: user.email,
+        createdAt: ts()
+      });
+      showToast("Grinding entry saved ✓");
+      setForm(null);
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+    setSaving(false);
+  };
+  const del = async r => {
+    if (!window.confirm("Delete this grinding entry (" + r.machine + ", " + r.product + ")?")) return;
+    try {
+      await C("grinding_runs").doc(r.id).delete();
+      showToast("Deleted");
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+  };
+
+  // ── numbers for the reports ──
+  const agg = keyFn => {
+    const m = {};
+    shown.forEach(r => {
+      const k = keyFn(r) || "(not entered)";
+      const x = m[k] = m[k] || {
+        key: k,
+        runs: 0,
+        qty: {},
+        gross: 0,
+        delay: 0,
+        net: 0
+      };
+      x.runs++;
+      x.qty[r.unit || "kg"] = (x.qty[r.unit || "kg"] || 0) + (r.qty || 0);
+      x.gross += r.grossMin || 0;
+      x.delay += r.delayMin || 0;
+      x.net += r.netMin || 0;
+    });
+    return Object.values(m).sort((a, b) => b.net - a.net);
+  };
+  const rate = x => {
+    const e = Object.entries(x.qty);
+    return x.net > 0 && e.length ? e.map(([u, v]) => fmt(v / (x.net / 60)) + " " + u + "/h").join(" · ") : "—";
+  };
+  const reasonRows = (() => {
+    const m = {};
+    shown.forEach(r => (r.delays || []).forEach(d => {
+      const x = m[d.reason] = m[d.reason] || {
+        key: d.reason,
+        min: 0,
+        n: 0
+      };
+      x.min += d.min;
+      x.n++;
+    }));
+    return Object.values(m).sort((a, b) => b.min - a.min);
+  })();
+  const totalDelay = reasonRows.reduce((a, x) => a + x.min, 0);
+  const th = {
+    textAlign: "left",
+    padding: "6px 8px",
+    color: "#64748b",
+    fontSize: "11px",
+    borderBottom: "1px solid #1e293b",
+    whiteSpace: "nowrap"
+  };
+  const td = {
+    padding: "6px 8px",
+    fontSize: "12.5px",
+    color: "#e2e8f0",
+    borderBottom: "1px solid #111827"
+  };
+  const table = (title, rows, withRate) => h("div", {
+    style: card
+  }, h("div", {
+    style: {
+      fontSize: "12px",
+      fontWeight: "700",
+      color: "#93c5fd",
+      marginBottom: "6px"
+    }
+  }, title), rows.length === 0 ? h("div", {
+    style: {
+      color: "#64748b",
+      fontSize: "12px"
+    }
+  }, "No entries in this period.") : h("div", {
+    style: {
+      overflowX: "auto"
+    }
+  }, h("table", {
+    style: {
+      borderCollapse: "collapse",
+      width: "100%"
+    }
+  }, h("thead", null, h("tr", null, ["Name", "Runs", "Ground", "Run time", "Delay", "Net grinding", withRate ? "Output / hour" : null].filter(Boolean).map(c => h("th", {
+    key: c,
+    style: th
+  }, c)))), h("tbody", null, rows.map(x => h("tr", {
+    key: x.key
+  }, h("td", {
+    style: {
+      ...td,
+      fontWeight: "700"
+    }
+  }, x.key), h("td", {
+    style: td
+  }, x.runs), h("td", {
+    style: td
+  }, qtyText(x.qty)), h("td", {
+    style: td
+  }, dur(x.gross)), h("td", {
+    style: {
+      ...td,
+      color: x.delay ? "#fbbf24" : "#e2e8f0"
+    }
+  }, dur(x.delay)), h("td", {
+    style: {
+      ...td,
+      color: "#4ade80",
+      fontWeight: "700"
+    }
+  }, dur(x.net)), withRate && h("td", {
+    style: td
+  }, rate(x))))))));
+  const csv = () => {
+    const q = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+    const rows = [["Date", "Machine", "Product", "Batch", "Parts", "Qty", "Unit", "Time slots", "Run min", "Delay min", "Net min", "Operator", "Delays", "Notes"]].concat(shown.map(r => [r.date, r.machine, r.product, r.batchNo, r.parts || 1, r.qty, r.unit, sessText(r), r.grossMin, r.delayMin, r.netMin, r.operator, (r.delays || []).map(d => d.reason + " " + d.min + "m").join("; "), r.notes]));
+    const blob = new Blob(["﻿" + rows.map(r => r.map(q).join(",")).join("\n")], {
+      type: "text/csv"
+    });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "grinding_" + fromD + "_to_" + toD + ".csv";
+    a.click();
+  };
+  const chip = (txt, onX) => h("span", {
+    key: txt,
+    style: {
+      background: "#1e293b",
+      border: "1px solid #475569",
+      borderRadius: "14px",
+      padding: "3px 10px",
+      fontSize: "12px",
+      color: "#e2e8f0"
+    }
+  }, txt, onX && h("span", {
+    onClick: onX,
+    style: {
+      marginLeft: "8px",
+      cursor: "pointer",
+      color: "#f87171"
+    }
+  }, "✕"));
+  const setupBlock = (k, title, hint) => h("div", {
+    style: card
+  }, h("div", {
+    style: {
+      fontSize: "12px",
+      fontWeight: "700",
+      color: "#93c5fd",
+      marginBottom: "4px"
+    }
+  }, title), h("div", {
+    style: {
+      fontSize: "11px",
+      color: "#64748b",
+      marginBottom: "8px"
+    }
+  }, hint), h("div", {
+    style: {
+      display: "flex",
+      flexWrap: "wrap",
+      gap: "6px",
+      marginBottom: "8px"
+    }
+  }, cfg[k].map(x => chip(x, () => saveCfg({
+    ...cfg,
+    [k]: cfg[k].filter(y => y !== x)
+  })))), h("div", {
+    style: {
+      display: "flex",
+      gap: "6px"
+    }
+  }, h("input", {
+    style: {
+      ...inp,
+      flex: 1
+    },
+    value: newItem[k],
+    placeholder: "Add…",
+    onChange: e => setNewItem({
+      ...newItem,
+      [k]: e.target.value
+    })
+  }), h("button", {
+    style: btn,
+    onClick: () => {
+      const v = newItem[k].trim();
+      if (!v || cfg[k].includes(v)) return;
+      saveCfg({
+        ...cfg,
+        [k]: [...cfg[k], v]
+      });
+      setNewItem({
+        ...newItem,
+        [k]: ""
+      });
+    }
+  }, "Add")));
+  const tabBtn = (k, l) => h("button", {
+    key: k,
+    onClick: () => setView(k),
+    style: {
+      ...btn,
+      background: view === k ? "#1e3a5f" : "#1e293b",
+      border: "1px solid " + (view === k ? "#3b82f6" : "#334155"),
+      color: view === k ? "#93c5fd" : "#94a3b8"
+    }
+  }, l);
+  const runCard = r => h("div", {
+    key: r.id,
+    style: card
+  }, h("div", {
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      gap: "8px",
+      flexWrap: "wrap"
+    }
+  }, h("div", null, h("span", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      fontSize: "14px"
+    }
+  }, r.product), h("span", {
+    style: {
+      marginLeft: "8px",
+      color: "#93c5fd",
+      fontSize: "12px",
+      fontWeight: "700"
+    }
+  }, r.machine), r.batchNo && h("span", {
+    style: {
+      marginLeft: "8px",
+      color: "#94a3b8",
+      fontSize: "12px"
+    }
+  }, "Batch ", r.batchNo, (r.parts || 1) > 1 ? " · ground in " + r.parts + " parts" : "")), h("div", {
+    style: {
+      color: "#94a3b8",
+      fontSize: "12px"
+    }
+  }, new Date(r.date + "T12:00:00").toLocaleDateString("en-IN", {
+    weekday: "short",
+    day: "2-digit",
+    month: "short"
+  }))), h("div", {
+    style: {
+      marginTop: "6px",
+      fontSize: "12.5px",
+      color: "#cbd5e1",
+      display: "flex",
+      gap: "14px",
+      flexWrap: "wrap"
+    }
+  }, h("span", null, "⚖ ", fmt(r.qty), " ", r.unit), h("span", null, "🕐 ", sessText(r), " (", dur(r.grossMin), ")"), h("span", {
+    style: {
+      color: "#4ade80",
+      fontWeight: "700"
+    }
+  }, "Net grinding ", dur(r.netMin)), r.operator && h("span", null, "👷 ", r.operator)), (r.delays || []).length > 0 && h("div", {
+    style: {
+      marginTop: "6px",
+      display: "flex",
+      gap: "6px",
+      flexWrap: "wrap"
+    }
+  }, r.delays.map((d, i) => h("span", {
+    key: i,
+    style: {
+      background: "#451a03",
+      border: "1px solid #92400e",
+      borderRadius: "12px",
+      padding: "2px 9px",
+      fontSize: "11.5px",
+      color: "#fcd34d"
+    }
+  }, "⏳ ", d.reason, " · ", d.min, " min"))), r.notes && h("div", {
+    style: {
+      marginTop: "6px",
+      fontSize: "12px",
+      color: "#94a3b8"
+    }
+  }, r.notes), h("div", {
+    style: {
+      marginTop: "8px",
+      display: "flex",
+      gap: "6px"
+    }
+  }, canAdd && h("button", {
+    style: btn,
+    onClick: () => editRun(r)
+  }, "✏️ Edit"), canAdd && (canManage || r.createdBy === user.email) && h("button", {
+    style: {
+      ...btn,
+      color: "#f87171"
+    },
+    onClick: () => del(r)
+  }, "🗑 Delete")));
+  const batchGroups = (() => {
+    const m = {};
+    shown.forEach(r => {
+      const k = r.batchNo ? r.productKey + "|" + nrm(r.batchNo) : "single|" + r.id;
+      (m[k] = m[k] || {
+        key: k,
+        batch: r.batchNo,
+        product: r.product,
+        runs: [],
+        qty: {},
+        net: 0,
+        parts: 0,
+        unit: r.unit || "kg"
+      }).runs.push(r);
+      m[k].parts += r.parts || 1;
+      m[k].qty[r.unit || "kg"] = (m[k].qty[r.unit || "kg"] || 0) + (r.qty || 0);
+      m[k].net += r.netMin || 0;
+    });
+    return Object.values(m);
+  })();
+
+  // ── screen ──
+  const f = form;
+  return h("div", null, h("div", {
+    style: {
+      display: "flex",
+      gap: "6px",
+      flexWrap: "wrap",
+      marginBottom: "12px",
+      alignItems: "center"
+    }
+  }, tabBtn("log", "📝 Entries"), tabBtn("reports", "📊 Reports"), canManage && tabBtn("setup", "⚙ Machines & reasons"), h("span", {
+    style: {
+      flex: 1
+    }
+  }), view !== "setup" && canAdd && h("button", {
+    style: {
+      ...btn,
+      background: "#14532d",
+      border: "1px solid #16a34a",
+      color: "#86efac"
+    },
+    onClick: () => setForm(blank())
+  }, "➕ New grinding entry")), view !== "setup" && h("div", {
+    style: {
+      ...card,
+      display: "flex",
+      gap: "8px",
+      flexWrap: "wrap",
+      alignItems: "center"
+    }
+  }, [["1", "Today"], ["7", "7 days"], ["30", "30 days"], ["month", "This month"], ["custom", "Custom"]].map(([k, l]) => h("button", {
+    key: k,
+    onClick: () => pickRange(k),
+    style: {
+      ...btn,
+      background: range === k ? "#1e3a5f" : "#1e293b",
+      border: "1px solid " + (range === k ? "#3b82f6" : "#334155"),
+      color: range === k ? "#93c5fd" : "#94a3b8"
+    }
+  }, l)), range === "custom" && h(React.Fragment, null, h("input", {
+    type: "date",
+    value: fromD,
+    onChange: e => setFromD(e.target.value),
+    style: {
+      ...inp,
+      width: "150px"
+    }
+  }), h("span", {
+    style: {
+      color: "#64748b"
+    }
+  }, "to"), h("input", {
+    type: "date",
+    value: toD,
+    onChange: e => setToD(e.target.value),
+    style: {
+      ...inp,
+      width: "150px"
+    }
+  })), h("select", {
+    value: machineF,
+    onChange: e => setMachineF(e.target.value),
+    style: {
+      ...sl,
+      width: "150px"
+    }
+  }, h("option", {
+    value: ""
+  }, "All machines"), cfg.machines.map(m => h("option", {
+    key: m,
+    value: m
+  }, m))), h("span", {
+    style: {
+      color: "#64748b",
+      fontSize: "12px"
+    }
+  }, shown.length, " entr", shown.length === 1 ? "y" : "ies")), view === "log" && h("div", null, h("div", {
+    style: {
+      marginBottom: "10px"
+    }
+  }, h("button", {
+    style: {
+      ...btn,
+      background: groupBatch ? "#14532d" : "#1e293b",
+      border: "1px solid " + (groupBatch ? "#16a34a" : "#334155"),
+      color: groupBatch ? "#86efac" : "#94a3b8"
+    },
+    onClick: () => setGroupBatch(!groupBatch)
+  }, groupBatch ? "☑ Grouped by batch" : "☐ Group runs by batch")), shown.length === 0 && h("div", {
+    style: {
+      ...card,
+      color: "#64748b",
+      textAlign: "center"
+    }
+  }, "No grinding entries in this period." + (canAdd ? " Tap “New grinding entry” to add one." : "")), groupBatch ? batchGroups.map(g => g.runs.length > 1 || g.batch ? h("div", {
+    key: g.key,
+    style: {
+      marginBottom: "14px"
+    }
+  }, h("div", {
+    style: {
+      background: "#0f1d35",
+      border: "1px solid #1e3a5f",
+      borderRadius: "8px",
+      padding: "8px 12px",
+      marginBottom: "6px",
+      fontSize: "12.5px",
+      color: "#93c5fd",
+      fontWeight: "700"
+    }
+  }, g.product, g.batch ? " — Batch " + g.batch : "", " · ", g.runs.length, " run", g.runs.length > 1 ? "s" : "", " · ", qtyText(g.qty), g.parts > 1 ? " · ground in " + g.parts + " parts" : "", " · net ", dur(g.net)), g.runs.map(runCard)) : runCard(g.runs[0])) : shown.map(runCard)), view === "reports" && h("div", null, h("div", {
+    style: {
+      display: "flex",
+      justifyContent: "flex-end",
+      marginBottom: "8px"
+    }
+  }, h("button", {
+    style: btn,
+    onClick: csv
+  }, "⬇ Download CSV")), h("div", {
+    style: {
+      fontSize: "11px",
+      color: "#64748b",
+      marginBottom: "8px"
+    }
+  }, "Run time = start to end of the run. Delay = minutes lost inside the run. Net grinding = run time − delay."), table("Machine-wise", agg(r => r.machine), true), table("Operator-wise", agg(r => r.operator), true), table("Product-wise", agg(r => r.product), true), h("div", {
+    style: card
+  }, h("div", {
+    style: {
+      fontSize: "12px",
+      fontWeight: "700",
+      color: "#93c5fd",
+      marginBottom: "8px"
+    }
+  }, "Delay reasons — ", dur(totalDelay), " lost in total"), reasonRows.length === 0 ? h("div", {
+    style: {
+      color: "#64748b",
+      fontSize: "12px"
+    }
+  }, "No delays recorded in this period.") : reasonRows.map(x => h("div", {
+    key: x.key,
+    style: {
+      marginBottom: "7px"
+    }
+  }, h("div", {
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      fontSize: "12.5px",
+      color: "#e2e8f0"
+    }
+  }, h("span", null, x.key, " (", x.n, "×)"), h("b", {
+    style: {
+      color: "#fbbf24"
+    }
+  }, dur(x.min))), h("div", {
+    style: {
+      height: "6px",
+      background: "#1e293b",
+      borderRadius: "3px",
+      marginTop: "3px"
+    }
+  }, h("div", {
+    style: {
+      height: "6px",
+      borderRadius: "3px",
+      background: "#f59e0b",
+      width: Math.max(2, x.min / (reasonRows[0].min || 1) * 100) + "%"
+    }
+  })))))), view === "setup" && canManage && h("div", null, setupBlock("machines", "Grinding machines", "The list shown in the entry form."), setupBlock("reasons", "Delay reasons", "What the supervisor picks from when time was lost."), setupBlock("operators", "Operators", "Optional suggestions. Names typed in an entry are remembered too.")), f && h("div", {
+    style: {
+      position: "fixed",
+      inset: 0,
+      background: "rgba(0,0,0,.7)",
+      zIndex: 1000,
+      overflowY: "auto",
+      padding: "16px"
+    },
+    onClick: e => {
+      if (e.target === e.currentTarget) setForm(null);
+    }
+  }, h("div", {
+    style: {
+      maxWidth: "560px",
+      margin: "0 auto",
+      background: "#0f172a",
+      border: "1px solid #334155",
+      borderRadius: "12px",
+      padding: "16px"
+    }
+  }, h("div", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      fontSize: "15px",
+      marginBottom: "12px"
+    }
+  }, f.id ? "Edit grinding entry" : "New grinding entry"), h("div", {
+    style: {
+      display: "grid",
+      gridTemplateColumns: "1fr 1fr",
+      gap: "10px"
+    }
+  }, h("div", {
+    style: {
+      gridColumn: "1 / -1"
+    }
+  }, h("label", {
+    style: lbl
+  }, "Machine"), h("select", {
+    style: sl,
+    value: f.machine,
+    onChange: e => setForm({
+      ...f,
+      machine: e.target.value
+    })
+  }, cfg.machines.map(m => h("option", {
+    key: m,
+    value: m
+  }, m)))), h("div", {
+    style: {
+      gridColumn: "1 / -1"
+    }
+  }, h("label", {
+    style: lbl
+  }, "Product (pick from the list or type any name)"), h("input", {
+    style: inp,
+    list: "grind-products",
+    value: f.product,
+    placeholder: "e.g. SYN BLACK POPULAR",
+    onChange: e => setForm({
+      ...f,
+      product: e.target.value
+    })
+  }), h("datalist", {
+    id: "grind-products"
+  }, productNames.map(p => h("option", {
+    key: p,
+    value: p
+  })))), h("div", null, h("label", {
+    style: lbl
+  }, "Batch no."), h("input", {
+    style: inp,
+    value: f.batchNo,
+    onChange: e => setForm({
+      ...f,
+      batchNo: e.target.value
+    })
+  })), h("div", null, h("label", {
+    style: lbl
+  }, "Quantity ground in this run"), h("div", {
+    style: {
+      display: "flex",
+      gap: "6px"
+    }
+  }, h("input", {
+    style: inp,
+    type: "number",
+    inputMode: "decimal",
+    value: f.qty,
+    onChange: e => setForm({
+      ...f,
+      qty: e.target.value
+    })
+  }), h("select", {
+    style: {
+      ...sl,
+      width: "80px"
+    },
+    value: f.unit,
+    onChange: e => setForm({
+      ...f,
+      unit: e.target.value
+    })
+  }, h("option", null, "kg"), h("option", null, "L")))), h("div", {
+    style: {
+      gridColumn: "1 / -1"
+    }
+  }, h("label", {
+    style: lbl
+  }, "Batch ground in how many parts? (1 = whole batch at once)"), h("input", {
+    style: inp,
+    type: "number",
+    inputMode: "numeric",
+    min: "1",
+    value: f.parts,
+    onChange: e => setForm({
+      ...f,
+      parts: e.target.value
+    })
+  })), h("div", {
+    style: {
+      gridColumn: "1 / -1"
+    }
+  }, h("label", {
+    style: lbl
+  }, "Grinding time — one row for each stretch the mill ran (e.g. evening till 8 pm, then next morning)"), f.sessions.map((x, i) => h("div", {
+    key: i,
+    style: {
+      display: "flex",
+      gap: "6px",
+      marginBottom: "6px",
+      alignItems: "center",
+      flexWrap: "wrap"
+    }
+  }, h("input", {
+    type: "date",
+    style: {
+      ...inp,
+      width: "150px"
+    },
+    value: x.date,
+    onChange: e => setForm({
+      ...f,
+      sessions: f.sessions.map((y, j) => j === i ? {
+        ...y,
+        date: e.target.value
+      } : y)
+    })
+  }), h("input", {
+    type: "time",
+    style: {
+      ...inp,
+      width: "115px"
+    },
+    value: x.start,
+    onChange: e => setForm({
+      ...f,
+      sessions: f.sessions.map((y, j) => j === i ? {
+        ...y,
+        start: e.target.value
+      } : y)
+    })
+  }), h("span", {
+    style: {
+      color: "#64748b"
+    }
+  }, "to"), h("input", {
+    type: "time",
+    style: {
+      ...inp,
+      width: "115px"
+    },
+    value: x.end,
+    onChange: e => setForm({
+      ...f,
+      sessions: f.sessions.map((y, j) => j === i ? {
+        ...y,
+        end: e.target.value
+      } : y)
+    })
+  }), h("span", {
+    style: {
+      color: "#94a3b8",
+      fontSize: "12px",
+      minWidth: "58px"
+    }
+  }, dur(spanMin(x.start, x.end))), f.sessions.length > 1 && h("button", {
+    style: {
+      ...btn,
+      color: "#f87171"
+    },
+    onClick: () => setForm({
+      ...f,
+      sessions: f.sessions.filter((_, j) => j !== i)
+    })
+  }, "✕"))), h("button", {
+    style: btn,
+    onClick: () => setForm({
+      ...f,
+      sessions: [...f.sessions, {
+        date: f.sessions[f.sessions.length - 1].date,
+        start: "",
+        end: ""
+      }]
+    })
+  }, "➕ Add another time slot (other day or after a break)")), h("div", {
+    style: {
+      gridColumn: "1 / -1"
+    }
+  }, h("label", {
+    style: lbl
+  }, "Operator (who was grinding)"), h("input", {
+    style: inp,
+    list: "grind-ops",
+    value: f.operator,
+    onChange: e => setForm({
+      ...f,
+      operator: e.target.value
+    })
+  }), h("datalist", {
+    id: "grind-ops"
+  }, operatorNames.map(p => h("option", {
+    key: p,
+    value: p
+  }))))), (() => {
+    const parts = f.sessions.map(x => spanMin(x.start, x.end));
+    const gross = parts.some(x => x == null) ? null : parts.reduce((a, b) => a + b, 0);
+    const dl = f.delays.reduce((a, d) => a + (parseFloat(d.min) || 0), 0);
+    return h("div", {
+      style: {
+        margin: "10px 0",
+        fontSize: "12.5px",
+        color: "#94a3b8"
+      }
+    }, "Run time: ", h("b", {
+      style: {
+        color: "#e2e8f0"
+      }
+    }, dur(gross)), " · Delay: ", h("b", {
+      style: {
+        color: "#fbbf24"
+      }
+    }, dur(dl)), " · Net grinding: ", h("b", {
+      style: {
+        color: "#4ade80"
+      }
+    }, gross == null ? "—" : dur(gross - dl)));
+  })(), h("div", {
+    style: {
+      ...card,
+      background: "#0b1220"
+    }
+  }, h("div", {
+    style: {
+      fontSize: "11px",
+      color: "#64748b",
+      fontWeight: "700",
+      marginBottom: "6px"
+    }
+  }, "DELAYS inside this run (minutes lost and why)"), f.delays.map((d, i) => h("div", {
+    key: i,
+    style: {
+      display: "flex",
+      gap: "6px",
+      marginBottom: "6px"
+    }
+  }, h("input", {
+    style: {
+      ...inp,
+      width: "90px"
+    },
+    type: "number",
+    inputMode: "numeric",
+    placeholder: "min",
+    value: d.min,
+    onChange: e => setForm({
+      ...f,
+      delays: f.delays.map((x, j) => j === i ? {
+        ...x,
+        min: e.target.value
+      } : x)
+    })
+  }), h("select", {
+    style: sl,
+    value: d.reason,
+    onChange: e => setForm({
+      ...f,
+      delays: f.delays.map((x, j) => j === i ? {
+        ...x,
+        reason: e.target.value
+      } : x)
+    })
+  }, cfg.reasons.map(r => h("option", {
+    key: r,
+    value: r
+  }, r))), h("button", {
+    style: {
+      ...btn,
+      color: "#f87171"
+    },
+    onClick: () => setForm({
+      ...f,
+      delays: f.delays.filter((_, j) => j !== i)
+    })
+  }, "✕"))), h("button", {
+    style: btn,
+    onClick: () => setForm({
+      ...f,
+      delays: [...f.delays, {
+        min: "",
+        reason: cfg.reasons[0]
+      }]
+    })
+  }, "➕ Add a delay")), h("label", {
+    style: lbl
+  }, "Notes (optional)"), h("textarea", {
+    style: {
+      ...inp,
+      minHeight: "56px"
+    },
+    value: f.notes,
+    onChange: e => setForm({
+      ...f,
+      notes: e.target.value
+    })
+  }), h("div", {
+    style: {
+      display: "flex",
+      gap: "8px",
+      marginTop: "14px",
+      justifyContent: "flex-end"
+    }
+  }, h("button", {
+    style: btn,
+    onClick: () => setForm(null)
+  }, "Cancel"), h("button", {
+    disabled: saving,
+    style: {
+      ...btn,
+      background: "#166534",
+      border: "1px solid #16a34a",
+      color: "#dcfce7",
+      opacity: saving ? 0.6 : 1
+    },
+    onClick: save
+  }, saving ? "Saving…" : "Save entry")))));
+}
 function StockTab({
   role,
   roles,
@@ -30574,9 +33530,18 @@ function StockTab({
   onAddUnit,
   hp
 }) {
-  const [sub, setSub] = useState("rm");
   const canManage = roles.includes("admin") || roles.includes("issuer") || hp("stock_manage");
   const isAdmin = roles.includes("admin");
+  // each sub-tab has its own permission, so people can be given just the part they need
+  const allowed = {
+    rm: hp("stock_view"),
+    fg: hp("stock_view"),
+    make: hp("stock_tomake"),
+    grind: hp("grinding_view") || hp("grinding_add")
+  };
+  const subList = [["rm", "🧪 RM Stock"], ["fg", "📦 FG Stock"], ["make", "🏭 To Manufacture"], ["grind", "⚙️ Grinding"]].filter(([k]) => allowed[k]);
+  const [subSel, setSub] = useState("rm");
+  const sub = subList.some(([k]) => k === subSel) ? subSel : subList.length ? subList[0][0] : "";
   return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -30585,7 +33550,7 @@ function StockTab({
       borderBottom: "1px solid #1e293b",
       flexWrap: "wrap"
     }
-  }, [["rm", "🧪 RM Stock"], ["fg", "📦 FG Stock"]].map(([k, l]) => /*#__PURE__*/React.createElement("button", {
+  }, subList.map(([k, l]) => /*#__PURE__*/React.createElement("button", {
     key: k,
     onClick: () => setSub(k),
     style: {
@@ -30613,6 +33578,15 @@ function StockTab({
     showToast: showToast,
     sysUnits: sysUnits,
     canManage: canManage
+  }), sub === "make" && /*#__PURE__*/React.createElement(ToManufactureTab, {
+    user: user,
+    showToast: showToast,
+    canManage: canManage
+  }), sub === "grind" && /*#__PURE__*/React.createElement(GrindingTab, {
+    user: user,
+    showToast: showToast,
+    canAdd: hp("grinding_add"),
+    canManage: hp("grinding_manage")
   }));
 }
 
@@ -30896,6 +33870,83 @@ const FLOOR_W = 1100,
 function snapToGrid(v) {
   return Math.round(v / GRID) * GRID;
 }
+// Shows what the 11 am Tally sync did to this stock tab (kind = "rm" or "fg")
+function TallySyncNotice({
+  kind
+}) {
+  const h = React.createElement;
+  const [d, setD] = useState(null);
+  const [man, setMan] = useState(null);
+  const [open, setOpen] = useState(false);
+  const [openMan, setOpenMan] = useState(false);
+  useEffect(() => C("tally_stock").doc(kind === "rm" ? "rmSync" : "fgSync").onSnapshot(x => setD(x.exists ? x.data() : null), () => {}), [kind]);
+  useEffect(() => kind === "fg" ? C("tally_stock").doc("fgManual").onSnapshot(x => setMan(x.exists ? x.data() : null), () => {}) : undefined, [kind]);
+  const fmtT = iso => iso ? new Date(iso).toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true
+  }) : "";
+  if (!d && !man) return null;
+  const when = d ? fmtT(d.at) : "";
+  const box = {
+    background: "#0c1a2e",
+    border: "1px solid #1e3a5f",
+    borderRadius: "10px",
+    padding: "10px 14px",
+    marginBottom: "14px",
+    fontSize: "12px",
+    color: "#94a3b8"
+  };
+  const list = (arr, color) => h("div", {
+    style: {
+      marginTop: "6px",
+      maxHeight: "220px",
+      overflowY: "auto",
+      color
+    }
+  }, arr.map((x, i) => h("div", {
+    key: i
+  }, x)));
+  const toggle = (label, isOpen, set) => h("span", {
+    onClick: () => set(!isOpen),
+    style: {
+      marginLeft: "10px",
+      color: "#60a5fa",
+      cursor: "pointer"
+    }
+  }, isOpen ? "hide" : label);
+  if (kind === "rm") return h("div", {
+    style: box
+  }, "🔄 Tally sync ", when, ": ", h("b", {
+    style: {
+      color: "#4ade80"
+    }
+  }, d.changed || 0, " updated"), " · ", d.same || 0, " already matched · ", d.unmatched || 0, " not found in Tally · ", d.unitSkipped || 0, " skipped (unit differs)", (d.unmatched || 0) + (d.unitSkipped || 0) > 0 && toggle("show which", open, setOpen), open && list([...(d.unmatchedNames || []).map(n => "Not found in Tally: " + n), ...(d.unitSkippedNames || []).map(n => "Unit differs: " + n)], "#fbbf24"));
+  const newest = d && man ? d.at > man.at ? "auto" : "manual" : d ? "auto" : "manual";
+  return h("div", {
+    style: box
+  }, h("div", {
+    style: {
+      fontWeight: "700",
+      color: "#cbd5e1",
+      marginBottom: "4px"
+    }
+  }, "Stock last updated: ", fmtT(newest === "auto" ? d.at : man.at), " (", newest === "auto" ? "Tally auto-sync" : "closing-stock file upload", ")"), d && h("div", null, "🔄 Tally auto-sync ", when, ": ", h("b", {
+    style: {
+      color: "#4ade80"
+    }
+  }, d.changed || 0, " products updated"), " · ", d.same || 0, " already matched · ", d.unmatched || 0, " with stock in the Hub but not found in Tally", d.catalogue ? " · " + (d.notInTally || 0) + " of " + d.catalogue + " catalogue products have no matching name in Tally" : "", (d.notInTally || 0) + (d.unmatched || 0) > 0 && toggle("show which", open, setOpen), open && list([...(d.unmatchedNames || []).map(n => "Has stock in Hub, not found in Tally: " + n), ...(d.notInTallyNames || []).map(n => "No match in Tally: " + n)], "#fbbf24")), man && h("div", {
+    style: {
+      marginTop: "4px"
+    }
+  }, "📤 File upload ", fmtT(man.at), man.by ? " by " + man.by : "", " (", man.fileName, "): ", h("b", {
+    style: {
+      color: man.updated ? "#4ade80" : "#f87171"
+    }
+  }, man.updated, " products updated"), " · ", man.readRows, " rows with stock read · ", man.notFound, " not found in your catalogue", man.notFound > 0 && toggle("show which", openMan, setOpenMan), openMan && list((man.notFoundNames || []).map(n => "Not in catalogue: " + n), "#fbbf24")));
+}
 function FGStockTab({
   role,
   user,
@@ -30914,6 +33965,7 @@ function FGStockTab({
   const [stockActionForm, setStockActionForm] = useState(null);
   const [saving, setSaving] = useState(false);
   const [importStatus, setImportStatus] = useState(null);
+  const [cbBusy, setCbBusy] = useState("");
   const [editProduct, setEditProduct] = useState(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [addForm, setAddForm] = useState({
@@ -31234,19 +34286,22 @@ function FGStockTab({
 
   // ── Import closing balance from Tally Excel ──
   const importClosingBalance = async file => {
+    setCbBusy("Reading " + file.name + " …");
+    showToast("Reading " + file.name + " …");
     try {
-      await loadXLSX();
-    } catch (e) {
-      showToast("Could not load Excel library", "error");
-      return;
-    }
-    const XLSX = window.XLSX;
-    const data = await new Promise(r => {
-      const fr = new FileReader();
-      fr.onload = e => r(e.target.result);
-      fr.readAsArrayBuffer(file);
-    });
-    try {
+      try {
+        await loadXLSX();
+      } catch (e) {
+        showToast("Could not load the Excel reader — check the internet connection and try again", "error");
+        return;
+      }
+      const XLSX = window.XLSX;
+      const data = await new Promise((res, rej) => {
+        const fr = new FileReader();
+        fr.onload = e => res(e.target.result);
+        fr.onerror = () => rej(new Error("Could not read the file"));
+        fr.readAsArrayBuffer(file);
+      });
       const wb = XLSX.read(data, {
         type: "array"
       });
@@ -31254,58 +34309,107 @@ function FGStockTab({
       const rows = XLSX.utils.sheet_to_json(ws, {
         header: 1
       });
-      let updated = 0,
+      let zeroRows = 0,
+        readRows = 0,
         notFound = [];
+      // "8.000 TIN = 32.000 Ltr" → 8 tins;  "77 Ltr = 308 TIN" → 308 tins;  plain numbers stay as they are
+      const qtyOf = v => {
+        if (typeof v === "number") return v;
+        const t = String(v == null ? "" : v);
+        const tin = /(-?\d[\d,]*\.?\d*)\s*(?:tins?|nos|pcs|cans?)\b/i.exec(t);
+        if (tin) return parseFloat(tin[1].replace(/,/g, "")) || 0;
+        const m = /-?\d[\d,]*\.?\d*/.exec(t);
+        return m ? parseFloat(m[0].replace(/,/g, "")) || 0 : 0;
+      };
       const headerRow = rows.findIndex(r => r.some(c => String(c || "").toLowerCase().includes("particulars") || String(c || "").toLowerCase().includes("closing")));
       const dataRows = headerRow >= 0 ? rows.slice(headerRow + 1) : rows.slice(1);
+      // 1) work out what to write (nothing is written yet)
+      const plan = new Map(); // product id → {prod, qty}
       for (const row of dataRows) {
         const name = String(row[0] || "").trim();
         if (!name || name.toLowerCase().includes("total") || name.toLowerCase().includes("grand")) continue;
-        const qty = parseFloat(String(row[1] || row[2] || "0").replace(/[^\d.-]/g, "")) || 0;
-        if (qty <= 0) continue;
+        const qty = qtyOf(row[1] != null && row[1] !== "" ? row[1] : row[2]);
+        if (qty <= 0) {
+          zeroRows++;
+          continue;
+        }
+        readRows++;
         const prod = bestFgMatch(fgProducts, name);
         if (!prod) {
           notFound.push(name);
           continue;
         }
-        const tpc = prod.tinsPerCarton || 1;
-        const cartons = Math.floor(qty / tpc);
-        const looseTins = qty % tpc;
-        const existing = fgStock.filter(s => normalize(s.productName || "") === normalize(prod.name));
-        for (const e of existing) await C("fg_stock_v2").doc(e.id).delete();
-        await C("fg_stock_v2").add({
-          productName: prod.name,
-          cartons,
-          looseTins,
-          totalQty: qty,
-          unit: prod.unit || "L",
-          tinsPerCarton: tpc,
-          sizePerTin: prod.size || 0,
-          _createdAt: ts(),
-          lastModifiedAt: ts(),
-          lastModifiedBy: user?.email,
-          cell: "CLOSING_BALANCE",
-          importedFrom: "Tally"
+        plan.set(prod.id, {
+          prod,
+          qty
         });
-        await C("fg_transactions").add({
-          productName: prod.name,
-          type: "closing_balance_import",
-          cartons,
-          looseTins,
-          totalQty: qty,
-          unit: prod.unit || "L",
-          tinsPerCarton: tpc,
-          sizePerTin: prod.size || 0,
-          date: today(),
-          by: user?.email,
-          _createdAt: ts()
-        });
-        updated++;
       }
-      showToast(`Closing balance imported: ${updated} products updated${notFound.length > 0 ? `, ${notFound.length} not found in catalogue` : ""} ✓`);
-      if (notFound.length > 0) console.log("Not found in FG catalogue:", notFound);
+      const items = [...plan.values()];
+      if (items.length === 0) {
+        showToast(`Nothing updated — ${readRows} rows with stock were read, but none matched your FG catalogue${notFound[0] ? " (e.g. " + notFound.slice(0, 3).join(", ") + ")" : ""}. Check that the first column holds product names.`, "error");
+      } else {
+        // 2) write in batches — much faster than one product at a time, and shows progress
+        let done = 0;
+        for (let i = 0; i < items.length; i += 100) {
+          const batch = db.batch();
+          for (const {
+            prod,
+            qty
+          } of items.slice(i, i + 100)) {
+            const tpc = prod.tinsPerCarton || 1;
+            const cartons = Math.floor(qty / tpc);
+            const looseTins = qty % tpc;
+            fgStock.filter(x => normalize(x.productName || "") === normalize(prod.name)).forEach(x => batch.delete(C("fg_stock_v2").doc(x.id)));
+            batch.set(C("fg_stock_v2").doc(), {
+              productName: prod.name,
+              cartons,
+              looseTins,
+              totalQty: qty,
+              unit: prod.unit || "L",
+              tinsPerCarton: tpc,
+              sizePerTin: prod.size || 0,
+              _createdAt: ts(),
+              lastModifiedAt: ts(),
+              lastModifiedBy: user?.email || "",
+              cell: "CLOSING_BALANCE",
+              importedFrom: "Tally"
+            });
+            batch.set(C("fg_transactions").doc(), {
+              productName: prod.name,
+              type: "closing_balance_import",
+              cartons,
+              looseTins,
+              totalQty: qty,
+              unit: prod.unit || "L",
+              tinsPerCarton: tpc,
+              sizePerTin: prod.size || 0,
+              date: today(),
+              by: user?.email || "",
+              _createdAt: ts()
+            });
+          }
+          await batch.commit();
+          done = Math.min(items.length, i + 100);
+          setCbBusy("Saving… " + done + " of " + items.length + " products");
+        }
+        try {
+          await C("tally_stock").doc("fgManual").set({
+            at: new Date().toISOString(),
+            by: user?.email || "",
+            fileName: file.name,
+            updated: items.length,
+            readRows,
+            zeroRows,
+            notFound: notFound.length,
+            notFoundNames: notFound.slice(0, 80)
+          });
+        } catch (e) {}
+        showToast(`Closing balance imported: ${items.length} products updated${notFound.length > 0 ? `, ${notFound.length} not found in catalogue` : ""} ✓`);
+      }
     } catch (err) {
       showToast("Import error: " + err.message, "error");
+    } finally {
+      setCbBusy("");
     }
   };
 
@@ -31343,6 +34447,7 @@ function FGStockTab({
         productGroup: p.productGroup || "",
         tinsPerCarton: parseInt(p.tinsPerCarton) || 0,
         packType: p.packType,
+        needsDetails: !!p.needsDetails && !(parseInt(p.tinsPerCarton) > 0),
         lastModifiedAt: ts()
       });else {
         await C("fg_products").add({
@@ -31430,7 +34535,9 @@ function FGStockTab({
     style: {
       padding: "12px"
     }
-  }, /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement(TallySyncNotice, {
+    kind: "fg"
+  }), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: "4px",
@@ -32294,7 +35401,14 @@ function FGStockTab({
         e.target.value = "";
       }
     }
-  })))));
+  })), cbBusy && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: "10px",
+      fontSize: "12.5px",
+      color: "#fbbf24",
+      fontWeight: "700"
+    }
+  }, "⏳ ", cbBusy))));
 }
 function RawMaterialStockTab({
   role,
@@ -32594,6 +35708,8 @@ function RawMaterialStockTab({
   };
   return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement(SectionHead, {
     title: "🏪 Raw Material Stock"
+  }), /*#__PURE__*/React.createElement(TallySyncNotice, {
+    kind: "rm"
   }), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "grid",
@@ -40013,6 +43129,7 @@ function renderComplaintsAreaToggle(p) {
   var areas = [
     { key: "complaints", label: "\u26A0\uFE0F Complaints", access: p.hasComplaintsAccess, activeBg: "#1e3a5f", activeColor: "#93c5fd" },
     { key: "leakage", label: "\uD83D\uDCA7 Leakage", access: p.hasLeakageAccess, activeBg: "#0c2a3a", activeColor: "#67e8f9" },
+    { key: "incidents", label: "\uD83D\uDEA8 Incidents", access: p.hasIncidentAccess, activeBg: "#3b0a0a", activeColor: "#fca5a5" },
     { key: "testimonials", label: "\u2B50 Testimonials", access: p.hasTestimonialsAccess, activeBg: "#3f2a0a", activeColor: "#fcd34d" },
     { key: "enquiries", label: "\uD83D\uDCDE Enquiries", access: p.hasEnquiriesAccess, activeBg: "#1a2e0a", activeColor: "#86efac" }
   ].filter(function(a) { return a.access; });
@@ -40075,7 +43192,9 @@ function MainApp({
     }
   };
   const [rdSubTab, setRdSubTab] = useState("projects");
-  const [batchSubTab, setBatchSubTab] = useState("batches"); // "batches" | "oldstock"
+  const [batchSubTab, setBatchSubTab] = useState("batches"); // "batches" | "oldstock" | "bom"
+  const canSeeBom = isAdmin || hp("bom_view") || CAN_SEE.bom.some(r => roles.includes(r));
+  const canSeeBatchList = isAdmin || hp("batches_view") || CAN_SEE.batches.some(r => roles.includes(r));
 
   // Products & QC params loaded from Firestore settings
   const [sysProducts, setSysProducts] = useState(null); // null = not yet loaded
@@ -40177,6 +43296,12 @@ function MainApp({
   };
   const [showAddComplaint, setShowAddComplaint] = useState(false);
   const [showAddLeakage, setShowAddLeakage] = useState(false);
+  const [productSuggest, setProductSuggest] = useState([]);
+  // product names for the complaint / leakage forms — loaded only when one of them is opened
+  useEffect(() => {
+    if (!(showAddComplaint || showAddLeakage) || productSuggest.length) return;
+    C("fg_products").get().then(sn => setProductSuggest([...new Set(sn.docs.map(d => productFamilyOf(d.data().name || "")).filter(Boolean))].sort((a, b) => a.localeCompare(b)))).catch(() => {});
+  }, [showAddComplaint, showAddLeakage]);
   const [showAddProject, setShowAddProject] = useState(false);
   const [showAddRM, setShowAddRM] = useState(false);
   const [editProject, setEditProject] = useState(null);
@@ -40210,14 +43335,16 @@ function MainApp({
   const hasComplaintsAccess = CAN_SEE.complaints.some(r => roles.includes(r));
   const hasLeakageAccess = CAN_SEE.leakage.some(r => roles.includes(r));
   const hasTestimonialsAccess = isAdmin || hp("testimonials");
+  const hasIncidentAccess = isAdmin || hp("incident_view") || hp("incident_add");
   const hasEnquiriesAccess = isAdmin || hp("enquiries_create") || hp("enquiries_view_all") || hp("enquiries_update") || hp("enquiries_dispatch");
   const complaintsAreaAccess = {
     complaints: hasComplaintsAccess,
     leakage: hasLeakageAccess,
     testimonials: hasTestimonialsAccess,
-    enquiries: hasEnquiriesAccess
+    enquiries: hasEnquiriesAccess,
+    incidents: hasIncidentAccess
   };
-  const complaintsAreaOrder = ["complaints", "leakage", "testimonials", "enquiries"];
+  const complaintsAreaOrder = ["complaints", "leakage", "incidents", "testimonials", "enquiries"];
   const effComplaintsSubTab = complaintsAreaAccess[complaintsSubTab] ? complaintsSubTab : complaintsAreaOrder.find(k => complaintsAreaAccess[k]) || "complaints";
   // Dashboard quick-stat cards (and anything else) may still try to navigate straight to
   // "testimonials" or "enquiries" as if they were their own top-level tabs — redirect those into
@@ -40227,6 +43354,9 @@ function MainApp({
     if (key === "testimonials" || key === "enquiries") {
       setComplaintsSubTab(key);
       trySetTab("complaints");
+    } else if (key === "bom") {
+      setBatchSubTab("bom");
+      trySetTab("batches");
     } else {
       trySetTab(key);
     }
@@ -40817,9 +43947,6 @@ function MainApp({
     key: "rd",
     label: t("rd")
   }, {
-    key: "bom",
-    label: t("bom")
-  }, {
     key: "tasks",
     label: t("tasks")
   }, {
@@ -40838,12 +43965,12 @@ function MainApp({
     if (isAdmin) return true;
     const permMap = {
       dashboard: true,
-      batches: hp("batches_view"),
-      complaints: hp("complaints_view_all") || hp("complaints_add") || hp("leakage_view_all") || hp("leakage_add") || hasTestimonialsAccess || hasEnquiriesAccess,
+      batches: hp("batches_view") || hp("bom_view") || CAN_SEE.bom.some(r => roles.includes(r)),
+      complaints: hp("complaints_view_all") || hp("complaints_add") || hp("leakage_view_all") || hp("leakage_add") || hasIncidentAccess || hasTestimonialsAccess || hasEnquiriesAccess,
       rd: hp("rd_view"),
       bom: hp("bom_view"),
       tasks: hp("tasks_own"),
-      stock: hp("stock_view"),
+      stock: hp("stock_view") || hp("stock_tomake") || hp("grinding_view") || hp("grinding_add"),
       orders: roles.includes("issuer") || roles.includes("ho") || roles.includes("store") || hp("orders_view") || hp("orders_dispatch") || hp("orders_import"),
       users: isAdmin,
       settings: hp("settings_products") || hp("settings_advanced")
@@ -41215,7 +44342,7 @@ function MainApp({
       marginBottom: "18px",
       borderBottom: "1px solid #1e293b"
     }
-  }, [["batches", "📦 Batch List"], ["oldstock", "🗃 Old/Rejected Material"]].map(([key, label]) => /*#__PURE__*/React.createElement("button", {
+  }, [["batches", "📦 Batch List"], ["oldstock", "🗃 Old/Rejected Material"], ["bom", "📋 BOM"]].filter(([key]) => key === "bom" ? canSeeBom : canSeeBatchList).map(([key, label]) => /*#__PURE__*/React.createElement("button", {
     key: key,
     onClick: () => setBatchSubTab(key),
     style: {
@@ -41389,7 +44516,15 @@ function MainApp({
       showToast("Deleted", "error");
     },
     role: role
-  }))), batchSubTab === "oldstock" && /*#__PURE__*/React.createElement(OldStockSection, {
+  }))), batchSubTab === "bom" && canSeeBom && /*#__PURE__*/React.createElement(BOMTab, {
+    role: role,
+    roles: roles,
+    user: user,
+    showToast: showToast,
+    sysProducts: sysProducts,
+    sysPackSizes: sysPackSizes,
+    sysQcParams: sysQcParams
+  }), batchSubTab === "oldstock" && /*#__PURE__*/React.createElement(OldStockSection, {
     role: role,
     user: user,
     showToast: showToast,
@@ -41398,6 +44533,7 @@ function MainApp({
   })), tab === "complaints" && /*#__PURE__*/React.createElement(React.Fragment, null, renderComplaintsAreaToggle({
     hasComplaintsAccess,
     hasLeakageAccess,
+    hasIncidentAccess,
     hasTestimonialsAccess,
     hasEnquiriesAccess,
     eff: effComplaintsSubTab,
@@ -41979,15 +45115,7 @@ function MainApp({
     isAdmin: isAdmin,
     canApprove: hp("shade_approve"),
     canSubmit: hp("shade_submit")
-  })), tab === "bom" && /*#__PURE__*/React.createElement(BOMTab, {
-    role: role,
-    roles: roles,
-    user: user,
-    showToast: showToast,
-    sysProducts: sysProducts,
-    sysPackSizes: sysPackSizes,
-    sysQcParams: sysQcParams
-  }), tab === "tasks" && /*#__PURE__*/React.createElement(TasksTab, {
+  })), tab === "tasks" && /*#__PURE__*/React.createElement(TasksTab, {
     user: user,
     roles: roles,
     showToast: showToast,
@@ -42011,6 +45139,12 @@ function MainApp({
     onAddRmCat: addGlobalRmCat,
     onAddUnit: addGlobalUnit,
     hp: hp
+  }), tab === "complaints" && effComplaintsSubTab === "incidents" && /*#__PURE__*/React.createElement(IncidentTab, {
+    user: user,
+    showToast: showToast,
+    isAdmin: isAdmin,
+    canViewAll: isAdmin || hp("incident_view"),
+    canAdd: isAdmin || hp("incident_add")
   }), tab === "complaints" && effComplaintsSubTab === "testimonials" && /*#__PURE__*/React.createElement(TestimonialsTab, {
     role: role,
     user: user,
@@ -42471,13 +45605,19 @@ function MainApp({
     label: "Product *"
   }, /*#__PURE__*/React.createElement("input", {
     style: inp,
+    list: "gccProductSuggest",
     value: complaintForm.productName,
     onChange: e => setComplaintForm({
       ...complaintForm,
       productName: e.target.value
     }),
     placeholder: "Product name"
-  }))), /*#__PURE__*/React.createElement(Grid2, null, /*#__PURE__*/React.createElement(Field, {
+  }), /*#__PURE__*/React.createElement("datalist", {
+    id: "gccProductSuggest"
+  }, productSuggest.map(n => /*#__PURE__*/React.createElement("option", {
+    key: n,
+    value: n
+  }))))), /*#__PURE__*/React.createElement(Grid2, null, /*#__PURE__*/React.createElement(Field, {
     label: "Date of Complaint"
   }, /*#__PURE__*/React.createElement("input", {
     type: "date",
@@ -42674,13 +45814,19 @@ function MainApp({
     label: "Product *"
   }, /*#__PURE__*/React.createElement("input", {
     style: inp,
+    list: "gccProductSuggest",
     value: leakageForm.productName,
     onChange: e => setLeakageForm({
       ...leakageForm,
       productName: e.target.value
     }),
     placeholder: "Product name"
-  }))), /*#__PURE__*/React.createElement(Grid3, null, /*#__PURE__*/React.createElement(Field, {
+  }), /*#__PURE__*/React.createElement("datalist", {
+    id: "gccProductSuggest"
+  }, productSuggest.map(n => /*#__PURE__*/React.createElement("option", {
+    key: n,
+    value: n
+  }))))), /*#__PURE__*/React.createElement(Grid3, null, /*#__PURE__*/React.createElement(Field, {
     label: "Batch No"
   }, /*#__PURE__*/React.createElement("input", {
     style: inp,
@@ -43652,7 +46798,7 @@ function MainApp({
 // ══════════════════════════════════════════════════════════
 // ROOT
 // ══════════════════════════════════════════════════════════
-const ROLE_PRIORITY = ["admin", "qc", "issuer", "ho", "sales", "store"];
+const ROLE_PRIORITY = ["admin", "qc", "issuer", "ho", "sales", "production", "store"];
 const primaryRole = rolesArr => ROLE_PRIORITY.find(r => (rolesArr || []).includes(r)) || rolesArr?.[0] || null;
 function App() {
   const [user, setUser] = useState(undefined);
