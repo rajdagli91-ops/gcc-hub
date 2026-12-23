@@ -22111,12 +22111,22 @@ function OrdersTab({
       const nItems = invoicedParties.reduce((n, [, its]) => n + its.length, 0);
       showToast(`🧾 ${nItems} product(s) for ${invoicedParties.length} customer(s) were invoiced in Tally without Dispatch Today — added to the dispatch report for ${reportDay.dateStr} ✓`);
     }
-    // Trigger prompt for new items — set both states at once
-    if (Object.keys(unknownItemsFound).length > 0) {
-      setNewItemForms(unknownItemsFound); // pre-filled with guessed values
-      setNewItemsPrompt({
-        items: Object.keys(unknownItemsFound)
-      });
+    // Items on orders that already existed (e.g. a line added to an order later) were never checked above
+    Object.values(sanitisedMap).forEach(o => (o.items || []).forEach(i => {
+      if (!i.name || unknownItemsFound[i.name]) return;
+      if (!fgProducts.some(p => normalize(p.name) === normalize(i.name) || normalize(i.name).includes(normalize(p.name)))) unknownItemsFound[i.name] = {};
+    }));
+    // New products are added to the whole system straight away (no pop-up to skip).
+    // Tins/carton is left blank and flagged for HO; everything else is guessed from the name.
+    if (Object.keys(unknownItemsFound).length > 0 && fgProducts.length > 0) {
+      try {
+        const res = await autoAddNewProducts(Object.keys(unknownItemsFound), user.email);
+        if (res.added.length) {
+          setTimeout(() => showToast(`🆕 ${res.added.length} new product${res.added.length !== 1 ? "s" : ""} added to the FG catalogue${res.families.length ? " and the batch product list" : ""}: ${res.added.slice(0, 3).join(", ")}${res.added.length > 3 ? " …" : ""}. Tins/carton still needs filling in.`), 900);
+        }
+      } catch (e) {
+        showToast("New products found but could not be added automatically: " + e.message, "error");
+      }
     }
     // The in-screen prompt above only helps if someone is actually watching when the import
     // runs — which won't be true for an unattended/automated import. So also notify every HO
@@ -22128,7 +22138,7 @@ function OrdersTab({
       const newCustNames = Object.keys(newCustomersFound);
       const parts = [];
       if (newCustNames.length) parts.push(`${newCustNames.length} new customer(s) need transport/route set up: ${newCustNames.slice(0, 3).join(", ")}${newCustNames.length > 3 ? "…" : ""}`);
-      if (newItemNames.length) parts.push(`${newItemNames.length} new product(s) need pack/size set up: ${newItemNames.slice(0, 3).join(", ")}${newItemNames.length > 3 ? "…" : ""}`);
+      if (newItemNames.length) parts.push(`${newItemNames.length} new product(s) were added automatically — please fill tins/carton: ${newItemNames.slice(0, 3).join(", ")}${newItemNames.length > 3 ? "…" : ""}`);
       const msg = "Tally import found: " + parts.join(" — ");
       await Promise.all(hoList.map(hoEmail => C("notifications").add({
         type: "import_needs_setup",
@@ -22181,6 +22191,12 @@ function OrdersTab({
           result.push(i.name);
         }
       });
+    });
+    fgProducts.forEach(p => {
+      if (p.needsDetails && !(p.tinsPerCarton > 0) && p.name && !seen.has(normalize(p.name))) {
+        seen.add(normalize(p.name));
+        result.push(p.name);
+      }
     });
     return result.sort((a, b) => a.localeCompare(b));
   }, [orders, fgProducts]);
@@ -24723,7 +24739,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 18Dec-B")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 23Dec-A")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -25055,7 +25071,19 @@ function OrdersTab({
           skipped.push(name);
           continue;
         }
-        const alreadyExists = fgProducts.some(p => normalize(p.name) === normalize(name));
+        const existingProd = fgProducts.find(p => normalize(p.name) === normalize(name));
+        const alreadyExists = !!existingProd;
+        if (existingProd && existingProd.needsDetails) {
+          await C("fg_products").doc(existingProd.id).update({
+            size: parseFloat(f.size) || 0,
+            unit: f.unit || "L",
+            tinsPerCarton: parseInt(f.tpc) || 0,
+            packType: f.packType || "Single Pack",
+            category: f.category || "Paint (Single)",
+            needsDetails: false,
+            lastModifiedAt: ts()
+          });
+        }
         if (!alreadyExists) {
           await C("fg_products").add({
             name,
@@ -25910,13 +25938,16 @@ function OrdersTab({
     onClick: () => {
       // Reuses the exact same popup the import flow shows for unknown items — no need for a
       // separate form, this is the proven, already-working one, just triggered from here too.
-      setNewItemForms(Object.fromEntries(productsNeedingSetup.map(name => [name, {
-        size: "",
-        tpc: "",
-        packType: "Single Pack",
-        unit: "L",
-        category: "Paint (Single)"
-      }])));
+      setNewItemForms(Object.fromEntries(productsNeedingSetup.map(name => {
+        const ex = fgProducts.find(p => normalize(p.name) === normalize(name));
+        return [name, {
+          size: ex && ex.size ? ex.size : guessPackFromName(name).size || "",
+          tpc: "",
+          packType: ex && ex.packType || guessPackFromName(name).packType,
+          unit: ex && ex.unit || guessPackFromName(name).unit,
+          category: ex && ex.category || "Paint (Single)"
+        }];
+      })));
       setNewItemsPrompt({
         items: productsNeedingSetup
       });
@@ -31361,6 +31392,113 @@ function ToManufactureTab({
 }
 
 // ── Grinding log: one entry per grinding run, filled in by the supervisor at shift end ──
+
+// ── New products arriving in an order file: add them everywhere automatically ──
+// "SYN BLACK 4 L" → "SYN BLACK" (BOM / batch / grinding lists are per product, not per pack)
+const productFamilyOf = name => String(name || "").replace(/[\s(]*\(?\s*\d+(?:\.\d+)?\s*(?:ltr|lt|litre|l|kg|k|gm|g|ml)\s*\)?\s*$/i, "").replace(/[\s(]+$/, "").replace(/\s+/g, " ").trim() || String(name || "").trim();
+const guessPackFromName = name => {
+  const m = String(name || "").match(/(\d+(?:\.\d+)?)\s*(ltr|litre|lt|l|ml|kg|gm|g)\b/i);
+  const l = String(name || "").toLowerCase();
+  const packType = l.includes("2pk") || l.includes("2 pk") || l.includes("combo") || l.includes("twin") ? "Two Pack" : "Single Pack";
+  if (!m) return {
+    size: 0,
+    unit: "L",
+    packType
+  };
+  const n = parseFloat(m[1]),
+    u = m[2].toLowerCase();
+  if (u === "ml") return {
+    size: n / 1000,
+    unit: "L",
+    packType
+  };
+  if (u === "gm" || u === "g") return {
+    size: n / 1000,
+    unit: "kg",
+    packType
+  };
+  if (u === "kg") return {
+    size: n,
+    unit: "kg",
+    packType
+  };
+  return {
+    size: n,
+    unit: "L",
+    packType
+  };
+};
+const guessBatchCategory = name => {
+  const l = String(name || "").toLowerCase();
+  if (/\bpu\b|polyurethane/.test(l)) return "PU";
+  if (/epoxy/.test(l)) return "Epoxy";
+  if (/primer/.test(l)) return "Primer";
+  if (/anti.?corro/.test(l)) return "Anti-corrosive";
+  if (/enamel|syn\b|synthetic|superfast|gloss/.test(l)) return "Enamel";
+  return "Other";
+};
+// Adds every product that isn't known yet to the FG catalogue (so FG stock, orders, grinding,
+// To-Manufacture and stock sync all see it) and its product family to Settings → Products
+// (so batches and BOM can pick it). Pack size is read from the name; tins/carton stays blank
+// and the product is flagged "needsDetails" until HO fills it in.
+const autoAddNewProducts = async (names, userEmail) => {
+  const result = {
+    added: [],
+    families: []
+  };
+  const uniq = [...new Set((names || []).map(n => String(n || "").trim()).filter(Boolean))];
+  if (!uniq.length) return result;
+  const snap = await C("fg_products").get();
+  const have = new Set(snap.docs.map(d => normalize(d.data().name || "")));
+  for (const name of uniq) {
+    if (have.has(normalize(name))) continue;
+    const g = guessPackFromName(name);
+    await C("fg_products").add({
+      name,
+      size: g.size,
+      unit: g.unit,
+      tinsPerCarton: 0,
+      packType: g.packType,
+      category: "Paint (Single)",
+      needsDetails: true,
+      autoAdded: true,
+      importedAt: today(),
+      addedBy: userEmail,
+      _createdAt: ts()
+    });
+    have.add(normalize(name));
+    result.added.push(name);
+  }
+  if (result.added.length) {
+    try {
+      const ref = C("settings").doc("products");
+      const ps = await ref.get();
+      const cur = ps.exists && ps.data().products || DEFAULT_PRODUCTS;
+      const known = new Set(Object.values(cur).flatMap(arr => (arr || []).map(x => normalize(typeof x === "string" ? x : x && x.name || ""))));
+      const next = {
+        ...cur
+      };
+      for (const name of result.added) {
+        const fam = productFamilyOf(name);
+        if (!fam || known.has(normalize(fam))) continue;
+        const cat = guessBatchCategory(fam);
+        next[cat] = [...(next[cat] || []), {
+          name: fam,
+          unit: "L"
+        }];
+        known.add(normalize(fam));
+        result.families.push(fam + " → " + cat);
+      }
+      if (result.families.length) await ref.set({
+        products: next
+      }, {
+        merge: true
+      });
+    } catch (e) {/* catalogue is already updated; batch list can be added in Settings */}
+  }
+  return result;
+};
+
 function IncidentTab({
   user,
   showToast,
@@ -34302,6 +34440,7 @@ function FGStockTab({
         productGroup: p.productGroup || "",
         tinsPerCarton: parseInt(p.tinsPerCarton) || 0,
         packType: p.packType,
+        needsDetails: !!p.needsDetails && !(parseInt(p.tinsPerCarton) > 0),
         lastModifiedAt: ts()
       });else {
         await C("fg_products").add({
@@ -43150,6 +43289,12 @@ function MainApp({
   };
   const [showAddComplaint, setShowAddComplaint] = useState(false);
   const [showAddLeakage, setShowAddLeakage] = useState(false);
+  const [productSuggest, setProductSuggest] = useState([]);
+  // product names for the complaint / leakage forms — loaded only when one of them is opened
+  useEffect(() => {
+    if (!(showAddComplaint || showAddLeakage) || productSuggest.length) return;
+    C("fg_products").get().then(sn => setProductSuggest([...new Set(sn.docs.map(d => productFamilyOf(d.data().name || "")).filter(Boolean))].sort((a, b) => a.localeCompare(b)))).catch(() => {});
+  }, [showAddComplaint, showAddLeakage]);
   const [showAddProject, setShowAddProject] = useState(false);
   const [showAddRM, setShowAddRM] = useState(false);
   const [editProject, setEditProject] = useState(null);
@@ -45453,13 +45598,19 @@ function MainApp({
     label: "Product *"
   }, /*#__PURE__*/React.createElement("input", {
     style: inp,
+    list: "gccProductSuggest",
     value: complaintForm.productName,
     onChange: e => setComplaintForm({
       ...complaintForm,
       productName: e.target.value
     }),
     placeholder: "Product name"
-  }))), /*#__PURE__*/React.createElement(Grid2, null, /*#__PURE__*/React.createElement(Field, {
+  }), /*#__PURE__*/React.createElement("datalist", {
+    id: "gccProductSuggest"
+  }, productSuggest.map(n => /*#__PURE__*/React.createElement("option", {
+    key: n,
+    value: n
+  }))))), /*#__PURE__*/React.createElement(Grid2, null, /*#__PURE__*/React.createElement(Field, {
     label: "Date of Complaint"
   }, /*#__PURE__*/React.createElement("input", {
     type: "date",
@@ -45656,13 +45807,19 @@ function MainApp({
     label: "Product *"
   }, /*#__PURE__*/React.createElement("input", {
     style: inp,
+    list: "gccProductSuggest",
     value: leakageForm.productName,
     onChange: e => setLeakageForm({
       ...leakageForm,
       productName: e.target.value
     }),
     placeholder: "Product name"
-  }))), /*#__PURE__*/React.createElement(Grid3, null, /*#__PURE__*/React.createElement(Field, {
+  }), /*#__PURE__*/React.createElement("datalist", {
+    id: "gccProductSuggest"
+  }, productSuggest.map(n => /*#__PURE__*/React.createElement("option", {
+    key: n,
+    value: n
+  }))))), /*#__PURE__*/React.createElement(Grid3, null, /*#__PURE__*/React.createElement(Field, {
     label: "Batch No"
   }, /*#__PURE__*/React.createElement("input", {
     style: inp,
