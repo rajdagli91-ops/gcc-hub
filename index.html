@@ -24739,7 +24739,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 23Dec-A")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 25Dec-A")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -31587,9 +31587,21 @@ function IncidentTab({
   };
   const nrm = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
   const allCustomers = [...new Set([...custNames, ...items.map(i => i.customerName).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
-  const allEmployees = [...new Set([...cfg.employees, ...items.flatMap(i => (i.employees || []).map(e => e.name))].filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  // Names are taken ONLY from reports that exist, so a misspelling that was corrected (or a report
+  // that was changed) disappears from every list on its own. One spelling per person (case/space-insensitive).
+  const uniqNames = list => {
+    const m = new Map();
+    list.forEach(n => {
+      const k = nrm(n);
+      if (k && !m.has(k)) m.set(k, String(n).trim());
+    });
+    return [...m.values()].sort((a, b) => a.localeCompare(b));
+  };
+  const allEmployees = uniqNames(items.flatMap(i => (i.employees || []).map(e => e.name)));
+  const filterNames = uniqNames(items.filter(i => fy === 0 || fyOf(i.date) === fy).flatMap(i => (i.employees || []).map(e => e.name)));
+  const empFx = filterNames.some(n => nrm(n) === nrm(empF)) ? empF : "";
   const fyList = [...new Set([fyOf(new Date().toISOString().slice(0, 10)), ...items.map(i => fyOf(i.date))].filter(Boolean))].sort((a, b) => b - a);
-  const shown = items.filter(i => (fy === 0 || fyOf(i.date) === fy) && (!typeF || i.type === typeF) && (!empF || (i.employees || []).some(e => e.name === empF))).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const shown = items.filter(i => (fy === 0 || fyOf(i.date) === fy) && (!typeF || i.type === typeF) && (!empFx || (i.employees || []).some(e => nrm(e.name) === nrm(empFx)))).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
   const fmtD = d => d ? new Date(d + "T12:00:00").toLocaleDateString("en-IN", {
     day: "2-digit",
     month: "short",
@@ -31664,7 +31676,8 @@ function IncidentTab({
     });
     setPick({
       name: "",
-      role: pick.role
+      role: pick.role,
+      mode: pick.mode
     });
   };
   const save = async () => {
@@ -31721,13 +31734,6 @@ function IncidentTab({
           _createdAt: ts()
         });
       }
-      const fresh = emps.map(e => e.name).filter(n => !cfg.employees.some(x => nrm(x) === nrm(n)));
-      if (fresh.length) await C("incident_config").doc("main").set({
-        employees: [...cfg.employees, ...fresh],
-        types: cfg.types,
-        by: user.email,
-        at: new Date().toISOString()
-      });
       showToast(form.id ? "Incident report updated" : "Incident report saved");
       setForm(null);
       setPick({
@@ -31959,11 +31965,34 @@ function IncidentTab({
       gap: "6px",
       flexWrap: "wrap"
     }
-  }, h("input", {
-    list: "incEmpList",
+  }, h("select", {
+    value: pick.mode === "new" || !allEmployees.length ? "__new__" : allEmployees.some(n => n === pick.name) ? pick.name : "",
+    onChange: e => e.target.value === "__new__" ? setPick({
+      ...pick,
+      mode: "new",
+      name: ""
+    }) : setPick({
+      ...pick,
+      mode: "list",
+      name: e.target.value
+    }),
+    style: {
+      ...inp,
+      flex: "1 1 200px",
+      width: "auto"
+    }
+  }, h("option", {
+    value: ""
+  }, allEmployees.length ? "— choose a saved name —" : "— no names saved yet —"), allEmployees.map(n => h("option", {
+    key: n,
+    value: n
+  }, n)), h("option", {
+    value: "__new__"
+  }, "＋ New name (type it)")), (pick.mode === "new" || !allEmployees.length) && h("input", {
     value: pick.name,
     onChange: e => setPick({
       ...pick,
+      mode: "new",
       name: e.target.value
     }),
     onKeyDown: e => {
@@ -31972,18 +32001,14 @@ function IncidentTab({
         addPick();
       }
     },
-    placeholder: "Pick a saved name or type a new one",
+    placeholder: "Type the full name",
+    autoFocus: true,
     style: {
       ...inp,
       flex: "1 1 200px",
       width: "auto"
     }
-  }), h("datalist", {
-    id: "incEmpList"
-  }, allEmployees.map(n => h("option", {
-    key: n,
-    value: n
-  }))), h("select", {
+  }), h("select", {
     value: pick.role,
     onChange: e => setPick({
       ...pick,
@@ -32005,7 +32030,7 @@ function IncidentTab({
       color: "#475569",
       marginTop: "4px"
     }
-  }, "New names are saved automatically and appear in the list next time. Only “Responsible” counts as a mistake in the year-end summary.")), h("div", {
+  }, "A name you type once appears in the list for every later report. Only “Responsible” counts as a mistake in the year-end summary.")), h("div", {
     style: {
       marginTop: "12px"
     }
@@ -32247,56 +32272,13 @@ function IncidentTab({
       color: "#f1f5f9",
       marginBottom: "6px"
     }
-  }, "Employees"), h("div", {
+  }, "Employee names"), h("div", {
     style: {
-      fontSize: "11px",
-      color: "#64748b",
-      marginBottom: "8px"
-    }
-  }, "Saved automatically when you use a new name on a report. Removing a name here only removes it from the drop-down; old reports keep it."), cfg.employees.map(n => h("span", {
-    key: n,
-    style: {
-      display: "inline-block",
-      background: "#0f172a",
-      border: "1px solid #334155",
-      borderRadius: "999px",
-      padding: "3px 10px",
       fontSize: "12px",
-      color: "#e2e8f0",
-      marginRight: "6px",
-      marginBottom: "6px"
+      color: "#94a3b8",
+      lineHeight: 1.6
     }
-  }, n, " ", h("span", {
-    style: {
-      cursor: "pointer",
-      color: "#94a3b8"
-    },
-    onClick: () => saveCfg({
-      ...cfg,
-      employees: cfg.employees.filter(x => x !== n)
-    })
-  }, "✕"))), h("div", {
-    style: {
-      display: "flex",
-      gap: "6px",
-      marginTop: "6px"
-    }
-  }, h("input", {
-    value: newEmp,
-    onChange: e => setNewEmp(e.target.value),
-    placeholder: "Add employee name",
-    style: inp
-  }), h("button", {
-    style: btn,
-    onClick: () => {
-      const n = newEmp.trim().replace(/\s+/g, " ");
-      if (n && !cfg.employees.some(x => nrm(x) === nrm(n))) saveCfg({
-        ...cfg,
-        employees: [...cfg.employees, n]
-      });
-      setNewEmp("");
-    }
-  }, "Add"))), h("div", {
+  }, "The name list is built from the incident reports themselves: a name appears in the drop-down and the filter only while at least one report uses it. To fix a misspelling, edit the report and correct the name — the wrong spelling disappears by itself.")), h("div", {
     style: card
   }, h("div", {
     style: {
@@ -32400,7 +32382,7 @@ function IncidentTab({
     key: t,
     value: t
   }, t))), view === "log" && canViewAll && h("select", {
-    value: empF,
+    value: empFx,
     onChange: e => setEmpF(e.target.value),
     style: {
       ...inp,
@@ -32408,7 +32390,7 @@ function IncidentTab({
     }
   }, h("option", {
     value: ""
-  }, "All employees"), allEmployees.map(n => h("option", {
+  }, "All employees"), filterNames.map(n => h("option", {
     key: n,
     value: n
   }, n))), canViewAll && h("button", {
