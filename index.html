@@ -704,6 +704,9 @@ const PERMISSION_GROUPS = [{
   }, {
     k: "orders_import",
     l: "Import orders from Tally"
+  }, {
+    k: "orders_mine",
+    l: "Salesman: view pending orders of own customers (items & quantity only)"
   }]
 }, {
   key: "stock",
@@ -787,7 +790,7 @@ const ROLE_DEFAULT_PERMS = {
   admin: ["batches_view", "batches_issue", "batches_qc", "complaints_view_all", "complaints_add", "complaints_respond", "leakage_view_all", "leakage_add", "leakage_respond", "incident_view", "incident_add", "rd_view", "rd_edit", "calc_tools", "shade_submit", "shade_approve", "bom_view", "bom_edit", "tasks_own", "tasks_assign", "stock_view", "stock_consume", "stock_manage", "stock_tomake", "grinding_view", "grinding_add", "grinding_manage", "testimonials", "settings_products", "settings_advanced"],
   issuer: ["batches_view", "batches_issue", "bom_view", "bom_edit", "complaints_view_all", "leakage_view_all", "leakage_add", "tasks_own", "stock_view", "stock_consume", "stock_tomake", "settings_products", "calc_tools", "shade_approve", "enquiries_dispatch"],
   qc: ["batches_view", "batches_qc", "rd_view", "rd_edit", "calc_tools", "shade_submit", "complaints_view_all", "complaints_respond", "tasks_own", "stock_tomake", "grinding_view", "grinding_add", "settings_advanced"],
-  sales: ["complaints_add", "complaints_view_all", "leakage_add", "tasks_own", "testimonials", "enquiries_update"],
+  sales: ["complaints_add", "complaints_view_all", "leakage_add", "tasks_own", "testimonials", "enquiries_update", "orders_mine"],
   store: ["stock_view", "stock_consume", "stock_tomake", "tasks_own", "orders_view", "orders_dispatch"],
   production: ["batches_view", "tasks_own", "grinding_view", "grinding_add"],
   ho: ["enquiries_create", "enquiries_view_all", "complaints_view_all", "leakage_view_all", "leakage_respond", "tasks_own"]
@@ -21480,6 +21483,683 @@ function parseSalesOrderRows(raw, custMap) {
     sharedVouchers
   };
 }
+// ══════════════════════════════════════════════════════════
+// SALESMAN ORDER ACCESS — which customers' pending orders each salesman may see.
+// Assignment is per customer, stored in settings/customerSalesman { map: { <normalized customer>: { name, salesman } } }.
+// "salesman" is the salesman's name exactly as in his Hub login (display name); several names can be
+// separated by commas. A customer with no salesman is visible to staff only.
+// ══════════════════════════════════════════════════════════
+const smKey = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const smNames = v => String(v || "").split(/[,;/&\n]+/).map(x => x.trim()).filter(Boolean);
+const smPendingItems = o => (o.items || []).filter(i => (parseFloat(i.balanceQty) || 0) > 0 && i.status !== "Dispatched");
+const smIsPending = o => ["Pending", "Partial"].includes(o.status) && smPendingItems(o).length > 0;
+const smFmtDate = d => {
+  const m = String(d || "").slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? m[3] + "-" + m[2] + "-" + m[1] : String(d || "").slice(0, 10);
+};
+function SalesmanAssignPanel({
+  orders,
+  customerMap,
+  allProfiles,
+  allRoles,
+  user,
+  showToast
+}) {
+  const h = React.createElement;
+  const [assign, setAssign] = useState({});
+  const [meta, setMeta] = useState(null);
+  const [edits, setEdits] = useState({});
+  const [areaF, setAreaF] = useState("All");
+  const [search, setSearch] = useState("");
+  const [onlyPending, setOnlyPending] = useState(true);
+  const [onlyUnassigned, setOnlyUnassigned] = useState(false);
+  const [bulk, setBulk] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [preview, setPreview] = useState(null);
+  useEffect(() => C("settings").doc("customerSalesman").onSnapshot(d => {
+    if (d.exists) {
+      setAssign(d.data().map || {});
+      setMeta({
+        by: d.data().by,
+        at: d.data().at
+      });
+    }
+  }, () => {}), []);
+  // all customers we know of: from orders, plus any already assigned
+  const custs = (() => {
+    const m = {};
+    orders.forEach(o => {
+      const name = String(o.partyName || "").trim();
+      if (!name) return;
+      const k = normalize(name);
+      const c = m[k] = m[k] || {
+        key: k,
+        name,
+        area: customerMap[k] && customerMap[k].route || "",
+        pending: 0
+      };
+      if (smIsPending(o)) c.pending++;
+    });
+    Object.entries(assign).forEach(([k, v]) => {
+      if (!m[k]) m[k] = {
+        key: k,
+        name: v.name || k,
+        area: customerMap[k] && customerMap[k].route || "",
+        pending: 0
+      };
+    });
+    return Object.values(m).sort((a, b) => (a.area || "~").localeCompare(b.area || "~") || a.name.localeCompare(b.name));
+  })();
+  const cur = c => edits[c.key] !== undefined ? edits[c.key] : assign[c.key] && assign[c.key].salesman || "";
+  const areas = [...new Set(custs.map(c => c.area).filter(Boolean))].sort();
+  // names of people who have a Hub login (Sales role first) — used for suggestions and for checking spellings
+  const users = Object.keys(allProfiles || {}).map(email => ({
+    email,
+    name: allProfiles[email].displayName || email.split("@")[0],
+    sales: (allRoles[email] || []).includes("sales")
+  }));
+  const userKeys = new Set(users.flatMap(u => [smKey(u.name), smKey(u.email.split("@")[0])]));
+  const suggest = [...new Set([...users.filter(u => u.sales).map(u => u.name), ...Object.values(assign).flatMap(v => smNames(v.salesman))])].sort();
+  const shown = custs.filter(c => (areaF === "All" || (areaF === "(no area)" ? !c.area : c.area === areaF)) && (!onlyPending || c.pending > 0 || edits[c.key] !== undefined) && (!onlyUnassigned || !cur(c).trim()) && (!search || smKey(c.name).includes(smKey(search))));
+  const dirty = Object.keys(edits).length;
+  const unknownNames = names => [...new Set(names.filter(n => !userKeys.has(smKey(n))))];
+  const writeChanges = async changes => {
+    const map = {};
+    Object.entries(changes).forEach(([k, sm]) => {
+      const c = custs.find(x => x.key === k);
+      map[k] = {
+        name: c ? c.name : assign[k] && assign[k].name || k,
+        salesman: String(sm || "").trim()
+      };
+    });
+    await C("settings").doc("customerSalesman").set({
+      map,
+      by: user.email,
+      at: new Date().toISOString()
+    }, {
+      merge: true
+    });
+  };
+  const save = async () => {
+    if (!dirty) return;
+    setSaving(true);
+    try {
+      await writeChanges(edits);
+      setEdits({});
+      showToast("Salesman assignment saved ✓");
+    } catch (e) {
+      showToast("Could not save: " + e.message, "error");
+    }
+    setSaving(false);
+  };
+  const applyBulk = () => {
+    const v = bulk.trim();
+    if (!v) {
+      showToast("Type a salesman name first", "error");
+      return;
+    }
+    const e = {
+      ...edits
+    };
+    shown.forEach(c => {
+      e[c.key] = v;
+    });
+    setEdits(e);
+    showToast("Applied to " + shown.length + " customers — press Save to keep it");
+  };
+  const download = () => {
+    const rows = [["Customer", "Area", "Salesman", "Pending orders"]].concat(custs.map(c => [c.name, c.area, cur(c), c.pending]));
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws["!cols"] = [{
+      wch: 42
+    }, {
+      wch: 24
+    }, {
+      wch: 24
+    }, {
+      wch: 14
+    }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Customer-Salesman");
+    XLSX.writeFile(wb, "Customer_Salesman_" + new Date().toISOString().slice(0, 10) + ".xlsx");
+  };
+  const upload = async file => {
+    try {
+      const wb = XLSX.read(await file.arrayBuffer(), {
+        type: "array"
+      });
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {
+        header: 1,
+        defval: ""
+      });
+      let hi = rows.findIndex(r => r.some(c => /customer|party/i.test(String(c))) && r.some(c => /salesman|sales man|salesperson/i.test(String(c))));
+      if (hi < 0) {
+        showToast("Could not find the “Customer” and “Salesman” columns in the first sheet", "error");
+        return;
+      }
+      const ci = rows[hi].findIndex(c => /customer|party/i.test(String(c))),
+        si = rows[hi].findIndex(c => /salesman|sales man|salesperson/i.test(String(c)));
+      const byKey = {};
+      custs.forEach(c => {
+        byKey[c.key] = c;
+      });
+      const changes = {},
+        notFound = [];
+      let unchanged = 0,
+        cleared = 0;
+      rows.slice(hi + 1).forEach(r => {
+        const nm = String(r[ci] || "").trim();
+        if (!nm) return;
+        const raw = String(r[si] || "").trim();
+        const k = normalize(nm);
+        if (!byKey[k]) {
+          notFound.push(nm);
+          return;
+        }
+        if (!raw) {
+          unchanged++;
+          return;
+        }
+        if (/^(-|none|nil|remove)$/i.test(raw)) {
+          changes[k] = "";
+          cleared++;
+          return;
+        }
+        if (smNames(raw).join(", ") !== smNames(cur(byKey[k])).join(", ")) changes[k] = smNames(raw).join(", ");else unchanged++;
+      });
+      setPreview({
+        changes,
+        notFound,
+        unchanged,
+        cleared,
+        unknown: unknownNames(Object.values(changes).flatMap(smNames))
+      });
+    } catch (e) {
+      showToast("Could not read the Excel file: " + e.message, "error");
+    }
+  };
+  const applyUpload = async () => {
+    setSaving(true);
+    try {
+      const keys = Object.keys(preview.changes);
+      for (let i = 0; i < keys.length; i += 400) {
+        const part = {};
+        keys.slice(i, i + 400).forEach(k => {
+          part[k] = preview.changes[k];
+        });
+        await writeChanges(part);
+      }
+      showToast(keys.length + " customers updated ✓");
+      setPreview(null);
+      setEdits({});
+    } catch (e) {
+      showToast("Could not save: " + e.message, "error");
+    }
+    setSaving(false);
+  };
+  // per salesman: customers and pending orders
+  const perSm = {};
+  custs.forEach(c => smNames(cur(c)).forEach(n => {
+    const k = smKey(n);
+    const p = perSm[k] = perSm[k] || {
+      name: n,
+      customers: 0,
+      pending: 0
+    };
+    p.customers++;
+    p.pending += c.pending;
+  }));
+  const btn = {
+    background: "#1e293b",
+    border: "1px solid #334155",
+    borderRadius: "7px",
+    padding: "7px 12px",
+    color: "#e2e8f0",
+    fontSize: "12px",
+    fontWeight: "700",
+    cursor: "pointer"
+  };
+  const inp = {
+    background: "#080d18",
+    border: "1px solid #1e293b",
+    borderRadius: "7px",
+    padding: "7px 9px",
+    color: "#e2e8f0",
+    fontSize: "12.5px",
+    boxSizing: "border-box"
+  };
+  return h("div", null, h("div", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      fontSize: "15px",
+      marginBottom: "4px"
+    }
+  }, "💼 Salesman — which customers' pending orders each can see"), h("div", {
+    style: {
+      fontSize: "11.5px",
+      color: "#64748b",
+      lineHeight: 1.6,
+      marginBottom: "10px"
+    }
+  }, "A salesman sees only the pending orders (items and quantities, no rates) of customers assigned to him. Write his name exactly as it is in his Hub login. Customers with no salesman are seen by staff only.", meta && meta.at ? " Last saved by " + meta.by + " on " + new Date(meta.at).toLocaleDateString("en-IN") + "." : ""), Object.keys(perSm).length > 0 && h("div", {
+    style: {
+      display: "flex",
+      gap: "6px",
+      flexWrap: "wrap",
+      marginBottom: "10px"
+    }
+  }, Object.values(perSm).sort((a, b) => a.name.localeCompare(b.name)).map(p => h("span", {
+    key: p.name,
+    style: {
+      background: "#0f172a",
+      border: "1px solid " + (userKeys.has(smKey(p.name)) ? "#334155" : "#b45309"),
+      borderRadius: "999px",
+      padding: "3px 10px",
+      fontSize: "11.5px",
+      color: userKeys.has(smKey(p.name)) ? "#cbd5e1" : "#fbbf24"
+    }
+  }, p.name, " · ", p.customers, " customers · ", p.pending, " pending orders", userKeys.has(smKey(p.name)) ? "" : " ⚠ no login with this name"))), h("div", {
+    style: {
+      display: "flex",
+      gap: "8px",
+      flexWrap: "wrap",
+      alignItems: "center",
+      marginBottom: "10px"
+    }
+  }, h("button", {
+    onClick: download,
+    style: btn
+  }, "⬇ Download Excel"), h("label", {
+    style: {
+      ...btn,
+      display: "inline-block"
+    }
+  }, "⬆ Upload Excel", h("input", {
+    type: "file",
+    accept: ".xlsx,.xls",
+    style: {
+      display: "none"
+    },
+    onChange: e => {
+      if (e.target.files[0]) {
+        upload(e.target.files[0]);
+        e.target.value = "";
+      }
+    }
+  })), h("span", {
+    style: {
+      fontSize: "11px",
+      color: "#475569"
+    }
+  }, "Excel has Customer · Area · Salesman. Fill the Salesman column and upload it. A blank cell leaves that customer unchanged; type “-” to remove a salesman.")), preview && h("div", {
+    style: {
+      background: "#0b1220",
+      border: "1px solid #334155",
+      borderRadius: "10px",
+      padding: "12px 14px",
+      marginBottom: "12px"
+    }
+  }, h("div", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      marginBottom: "6px"
+    }
+  }, "Upload preview"), h("div", {
+    style: {
+      fontSize: "12.5px",
+      color: "#cbd5e1",
+      lineHeight: 1.7
+    }
+  }, h("div", null, "✅ ", Object.keys(preview.changes).length, " customers will be updated", preview.cleared ? " (" + preview.cleared + " salesman removed)" : ""), h("div", null, "➖ ", preview.unchanged, " unchanged or left blank"), preview.notFound.length > 0 && h("div", {
+    style: {
+      color: "#fbbf24"
+    }
+  }, "⚠ ", preview.notFound.length, " customer names are not in the Hub and were skipped: ", preview.notFound.slice(0, 6).join(", "), preview.notFound.length > 6 ? " …" : ""), preview.unknown.length > 0 && h("div", {
+    style: {
+      color: "#fbbf24"
+    }
+  }, "⚠ No Hub login has the name: ", preview.unknown.join(", "), " — those salesmen will not see anything until the name matches a login exactly.")), h("div", {
+    style: {
+      display: "flex",
+      gap: "8px",
+      marginTop: "10px"
+    }
+  }, h("button", {
+    onClick: applyUpload,
+    disabled: saving || !Object.keys(preview.changes).length,
+    style: {
+      ...btn,
+      background: "#166534",
+      borderColor: "#16a34a"
+    }
+  }, saving ? "Saving…" : "Apply"), h("button", {
+    onClick: () => setPreview(null),
+    style: btn
+  }, "Cancel"))), h("div", {
+    style: {
+      display: "flex",
+      gap: "8px",
+      flexWrap: "wrap",
+      alignItems: "center",
+      marginBottom: "8px"
+    }
+  }, h("select", {
+    value: areaF,
+    onChange: e => setAreaF(e.target.value),
+    style: inp
+  }, h("option", null, "All"), h("option", null, "(no area)"), areas.map(a => h("option", {
+    key: a
+  }, a))), h("input", {
+    value: search,
+    onChange: e => setSearch(e.target.value),
+    placeholder: "Search customer",
+    style: {
+      ...inp,
+      flex: "1 1 160px"
+    }
+  }), h("label", {
+    style: {
+      fontSize: "12px",
+      color: "#94a3b8",
+      display: "flex",
+      alignItems: "center",
+      gap: "5px"
+    }
+  }, h("input", {
+    type: "checkbox",
+    checked: onlyPending,
+    onChange: e => setOnlyPending(e.target.checked)
+  }), "Only with pending orders"), h("label", {
+    style: {
+      fontSize: "12px",
+      color: "#94a3b8",
+      display: "flex",
+      alignItems: "center",
+      gap: "5px"
+    }
+  }, h("input", {
+    type: "checkbox",
+    checked: onlyUnassigned,
+    onChange: e => setOnlyUnassigned(e.target.checked)
+  }), "Only no salesman yet")), h("div", {
+    style: {
+      display: "flex",
+      gap: "8px",
+      flexWrap: "wrap",
+      alignItems: "center",
+      marginBottom: "10px"
+    }
+  }, h("input", {
+    list: "smSuggest",
+    value: bulk,
+    onChange: e => setBulk(e.target.value),
+    placeholder: "Salesman name for all " + shown.length + " shown",
+    style: {
+      ...inp,
+      flex: "1 1 200px"
+    }
+  }), h("button", {
+    onClick: applyBulk,
+    style: btn
+  }, "Set for all shown"), h("button", {
+    onClick: save,
+    disabled: !dirty || saving,
+    style: {
+      ...btn,
+      background: dirty ? "#166534" : "#1e293b",
+      borderColor: dirty ? "#16a34a" : "#334155",
+      marginLeft: "auto"
+    }
+  }, saving ? "Saving…" : dirty ? "Save " + dirty + " change" + (dirty !== 1 ? "s" : "") : "No changes")), h("datalist", {
+    id: "smSuggest"
+  }, suggest.map(n => h("option", {
+    key: n,
+    value: n
+  }))), h("div", {
+    style: {
+      overflowX: "auto"
+    }
+  }, h("table", {
+    style: {
+      width: "100%",
+      borderCollapse: "collapse",
+      fontSize: "12.5px"
+    }
+  }, h("thead", null, h("tr", null, ["Customer", "Area", "Pending", "Salesman"].map(t => h("th", {
+    key: t,
+    style: {
+      textAlign: "left",
+      color: "#64748b",
+      fontSize: "11px",
+      padding: "6px 8px",
+      borderBottom: "1px solid #1e293b"
+    }
+  }, t)))), h("tbody", null, shown.slice(0, 400).map(c => h("tr", {
+    key: c.key,
+    style: {
+      borderBottom: "1px solid #111827",
+      background: edits[c.key] !== undefined ? "#0f1d35" : "transparent"
+    }
+  }, h("td", {
+    style: {
+      padding: "5px 8px",
+      color: "#f1f5f9"
+    }
+  }, c.name), h("td", {
+    style: {
+      padding: "5px 8px",
+      color: "#94a3b8"
+    }
+  }, c.area || "—"), h("td", {
+    style: {
+      padding: "5px 8px",
+      color: c.pending ? "#fbbf24" : "#475569"
+    }
+  }, c.pending), h("td", {
+    style: {
+      padding: "3px 8px",
+      minWidth: "180px"
+    }
+  }, h("input", {
+    list: "smSuggest",
+    value: cur(c),
+    onChange: e => setEdits({
+      ...edits,
+      [c.key]: e.target.value
+    }),
+    placeholder: "—",
+    style: {
+      ...inp,
+      width: "100%"
+    }
+  }))))))), shown.length > 400 && h("div", {
+    style: {
+      fontSize: "11px",
+      color: "#64748b",
+      padding: "6px"
+    }
+  }, "Showing the first 400 — use the area filter or search to narrow down."), shown.length === 0 && h("div", {
+    style: {
+      color: "#64748b",
+      padding: "14px",
+      textAlign: "center"
+    }
+  }, "No customers match this filter."));
+}
+
+// What a salesman sees: pending orders of the customers assigned to him — items and quantities only.
+function SalesmanOrdersView({
+  user,
+  allProfiles
+}) {
+  const h = React.createElement;
+  const [orders, setOrders] = useState(null);
+  const [assign, setAssign] = useState(null);
+  const [routes, setRoutes] = useState({});
+  const [err, setErr] = useState("");
+  const [search, setSearch] = useState("");
+  const [open, setOpen] = useState({});
+  useEffect(() => {
+    const a = C("orders").where("status", "in", ["Pending", "Partial"]).onSnapshot(s => setOrders(s.docs.map(d => ({
+      id: d.id,
+      ...d.data()
+    }))), e => setErr(e.message));
+    const b = C("settings").doc("customerSalesman").onSnapshot(d => setAssign(d.exists ? d.data().map || {} : {}), e => setErr(e.message));
+    const c = C("settings").doc("customerTransport").onSnapshot(d => setRoutes(d.exists ? d.data().map || {} : {}), () => {});
+    return () => {
+      a();
+      b();
+      c();
+    };
+  }, []);
+  const prof = allProfiles && allProfiles[user.email] || {};
+  const myName = prof.displayName || user.displayName || user.email.split("@")[0];
+  const mine = new Set([smKey(myName), smKey(user.email.split("@")[0])]);
+  const today = new Date().toISOString().slice(0, 10);
+  const groups = {};
+  (orders || []).forEach(o => {
+    const k = normalize(o.partyName || "");
+    const a = assign && assign[k];
+    if (!a || !smNames(a.salesman).some(n => mine.has(smKey(n)))) return;
+    const items = smPendingItems(o);
+    if (!items.length) return;
+    (groups[k] = groups[k] || {
+      key: k,
+      name: o.partyName,
+      route: routes[k] && routes[k].route || "",
+      orders: []
+    }).orders.push({
+      ...o,
+      _items: items
+    });
+  });
+  const list = Object.values(groups).filter(g => !search || smKey(g.name).includes(smKey(search)) || g.orders.some(o => smKey(o.voucherNo || "").includes(smKey(search)) || o._items.some(i => smKey(i.name).includes(smKey(search))))).sort((a, b) => a.name.localeCompare(b.name));
+  const totalOrders = Object.values(groups).reduce((n, g) => n + g.orders.length, 0);
+  const card = {
+    background: "#0b1220",
+    border: "1px solid #1e293b",
+    borderRadius: "10px",
+    padding: "12px 14px",
+    marginBottom: "10px"
+  };
+  if (err) return h("div", {
+    style: {
+      ...card,
+      color: "#fca5a5"
+    }
+  }, "Could not load orders: ", err, ". Ask the admin to check your access.");
+  if (orders === null || assign === null) return h("div", {
+    style: {
+      color: "#64748b",
+      padding: "20px"
+    }
+  }, "Loading…");
+  return h("div", null, h("div", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      fontSize: "16px"
+    }
+  }, "🛒 My pending orders"), h("div", {
+    style: {
+      fontSize: "12px",
+      color: "#64748b",
+      margin: "3px 0 10px"
+    }
+  }, myName, " · ", Object.keys(groups).length, " customers · ", totalOrders, " orders pending"), h("input", {
+    value: search,
+    onChange: e => setSearch(e.target.value),
+    placeholder: "Search customer, order no. or product",
+    style: {
+      width: "100%",
+      background: "#080d18",
+      border: "1px solid #1e293b",
+      borderRadius: "8px",
+      padding: "9px 11px",
+      color: "#e2e8f0",
+      fontSize: "13px",
+      boxSizing: "border-box",
+      marginBottom: "10px"
+    }
+  }), Object.keys(groups).length === 0 && h("div", {
+    style: {
+      ...card,
+      color: "#94a3b8",
+      textAlign: "center"
+    }
+  }, "No pending orders to show. If you expected some, ask the admin to check that your name is set against your customers."), list.map(g => h("div", {
+    key: g.key,
+    style: card
+  }, h("div", {
+    onClick: () => setOpen({
+      ...open,
+      [g.key]: !open[g.key]
+    }),
+    style: {
+      cursor: "pointer",
+      display: "flex",
+      justifyContent: "space-between",
+      gap: "8px",
+      alignItems: "center"
+    }
+  }, h("div", null, h("div", {
+    style: {
+      fontWeight: "800",
+      color: "#f1f5f9",
+      fontSize: "13.5px"
+    }
+  }, g.name), g.route && h("div", {
+    style: {
+      fontSize: "11px",
+      color: "#64748b"
+    }
+  }, g.route)), h("div", {
+    style: {
+      fontSize: "12px",
+      color: "#fbbf24",
+      fontWeight: "700",
+      whiteSpace: "nowrap"
+    }
+  }, g.orders.length, " order", g.orders.length !== 1 ? "s" : "", " ", open[g.key] ? "▲" : "▼")), open[g.key] && g.orders.sort((a, b) => String(a.orderDate || "").localeCompare(String(b.orderDate || ""))).map(o => h("div", {
+    key: o.id,
+    style: {
+      marginTop: "10px",
+      borderTop: "1px solid #1e293b",
+      paddingTop: "8px"
+    }
+  }, h("div", {
+    style: {
+      fontSize: "12px",
+      color: "#94a3b8",
+      marginBottom: "4px"
+    }
+  }, h("b", {
+    style: {
+      color: "#cbd5e1"
+    }
+  }, o.voucherNo || "—"), " · ordered ", smFmtDate(o.orderDate)), o._items.map((i, x) => {
+    const late = i.dueOn && String(i.dueOn).slice(0, 10) < today;
+    return h("div", {
+      key: x,
+      style: {
+        display: "flex",
+        justifyContent: "space-between",
+        gap: "8px",
+        fontSize: "12.5px",
+        padding: "3px 0",
+        color: "#e2e8f0"
+      }
+    }, h("span", null, i.name), h("span", {
+      style: {
+        whiteSpace: "nowrap",
+        color: late ? "#f87171" : "#cbd5e1"
+      }
+    }, "Pending ", i.balanceQty, i.orderedQty && i.orderedQty !== i.balanceQty ? " of " + i.orderedQty : "", i.dueOn ? " · due " + smFmtDate(i.dueOn) : ""));
+  }))))));
+}
+
 function OrdersTab({
   role,
   roles,
@@ -21487,7 +22167,8 @@ function OrdersTab({
   showToast,
   isAdmin,
   hp,
-  allRoles
+  allRoles,
+  allProfiles
 }) {
   const canImport = isAdmin || roles.includes("issuer") || roles.includes("ho") || hp("orders_import");
   const canDispatch = isAdmin || roles.includes("issuer") || hp("orders_dispatch"); // HO excluded
@@ -24739,7 +25420,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 25Dec-A")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 25Dec-B")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -24842,7 +25523,19 @@ function OrdersTab({
       fontSize: "12px",
       cursor: "pointer"
     }
-  }, "⚙️ Setup Routes"))), subTab !== "setup" && /*#__PURE__*/React.createElement("div", {
+  }, "⚙️ Setup Routes"), canSetup && /*#__PURE__*/React.createElement("button", {
+    onClick: () => setSubTab(t => t === "salesmen" ? "pending" : "salesmen"),
+    style: {
+      background: "#0f1d35",
+      border: "1px solid #3b82f6",
+      borderRadius: "7px",
+      padding: "6px 12px",
+      color: "#93c5fd",
+      fontWeight: "700",
+      fontSize: "12px",
+      cursor: "pointer"
+    }
+  }, "💼 Salesmen"))), subTab !== "setup" && subTab !== "salesmen" && /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: "5px",
@@ -25842,7 +26535,14 @@ function OrdersTab({
         fontSize: "10.5px"
       }
     }, "⚠ Data may be out of date — consider re-importing from Tally"));
-  })(), subTab !== "setup" && /*#__PURE__*/React.createElement("div", {
+  })(), subTab === "salesmen" && canSetup && /*#__PURE__*/React.createElement(SalesmanAssignPanel, {
+    orders: orders,
+    customerMap: customerMap,
+    allProfiles: allProfiles || {},
+    allRoles: allRoles || {},
+    user: user,
+    showToast: showToast
+  }), subTab !== "setup" && subTab !== "salesmen" && /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: "8px",
@@ -44249,7 +44949,7 @@ function MainApp({
       bom: hp("bom_view"),
       tasks: hp("tasks_own"),
       stock: hp("stock_view") || hp("stock_tomake") || hp("grinding_view") || hp("grinding_add"),
-      orders: roles.includes("issuer") || roles.includes("ho") || roles.includes("store") || hp("orders_view") || hp("orders_dispatch") || hp("orders_import"),
+      orders: roles.includes("issuer") || roles.includes("ho") || roles.includes("store") || hp("orders_view") || hp("orders_dispatch") || hp("orders_import") || hp("orders_mine"),
       users: isAdmin,
       settings: hp("settings_products") || hp("settings_advanced")
     };
@@ -45403,14 +46103,18 @@ function MainApp({
     showToast: showToast,
     allRoles: allRoles,
     allProfiles: allProfiles
-  }), tab === "orders" && /*#__PURE__*/React.createElement(ErrorBoundary, null, /*#__PURE__*/React.createElement(OrdersTab, {
+  }), tab === "orders" && /*#__PURE__*/React.createElement(ErrorBoundary, null, isAdmin || roles.includes("issuer") || roles.includes("ho") || roles.includes("store") || hp("orders_view") || hp("orders_dispatch") || hp("orders_import") ? /*#__PURE__*/React.createElement(OrdersTab, {
     role: role,
     roles: roles,
     user: user,
     showToast: showToast,
     isAdmin: isAdmin,
     hp: hp,
-    allRoles: allRoles
+    allRoles: allRoles,
+    allProfiles: allProfiles
+  }) : /*#__PURE__*/React.createElement(SalesmanOrdersView, {
+    user: user,
+    allProfiles: allProfiles
   })), tab === "stock" && /*#__PURE__*/React.createElement(StockTab, {
     role: role,
     roles: roles,
