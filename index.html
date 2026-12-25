@@ -21511,7 +21511,7 @@ function SalesmanAssignPanel({
   const [edits, setEdits] = useState({});
   const [areaF, setAreaF] = useState("All");
   const [search, setSearch] = useState("");
-  const [onlyPending, setOnlyPending] = useState(true);
+  const [onlyPending, setOnlyPending] = useState(false);
   const [onlyUnassigned, setOnlyUnassigned] = useState(false);
   const [bulk, setBulk] = useState("");
   const [saving, setSaving] = useState(false);
@@ -21539,6 +21539,16 @@ function SalesmanAssignPanel({
         pending: 0
       };
       if (smIsPending(o)) c.pending++;
+    });
+    // every customer that has a route / transporter set up in the Hub, even with no recent order
+    Object.entries(customerMap).forEach(([k, v]) => {
+      const nm = String(v && (v.customer || v.partyName || v.name) || "").trim();
+      if (!m[k] && nm) m[k] = {
+        key: k,
+        name: nm,
+        area: v.route || "",
+        pending: 0
+      };
     });
     Object.entries(assign).forEach(([k, v]) => {
       if (!m[k]) m[k] = {
@@ -21801,7 +21811,7 @@ function SalesmanAssignPanel({
       fontSize: "11px",
       color: "#475569"
     }
-  }, "Excel has Customer · Area · Salesman. Fill the Salesman column and upload it. A blank cell leaves that customer unchanged; type “-” to remove a salesman.")), preview && h("div", {
+  }, custs.length + " customers known (" + custs.filter(c => c.pending > 0).length + " with pending orders). Excel has Customer · Area · Salesman. Fill the Salesman column and upload it. A blank cell leaves that customer unchanged; type “-” to remove a salesman.")), preview && h("div", {
     style: {
       background: "#0b1220",
       border: "1px solid #334155",
@@ -21945,7 +21955,7 @@ function SalesmanAssignPanel({
       padding: "6px 8px",
       borderBottom: "1px solid #1e293b"
     }
-  }, t)))), h("tbody", null, shown.slice(0, 400).map(c => h("tr", {
+  }, t)))), h("tbody", null, shown.slice(0, 1500).map(c => h("tr", {
     key: c.key,
     style: {
       borderBottom: "1px solid #111827",
@@ -21983,13 +21993,13 @@ function SalesmanAssignPanel({
       ...inp,
       width: "100%"
     }
-  }))))))), shown.length > 400 && h("div", {
+  }))))))), shown.length > 1500 && h("div", {
     style: {
       fontSize: "11px",
       color: "#64748b",
       padding: "6px"
     }
-  }, "Showing the first 400 — use the area filter or search to narrow down."), shown.length === 0 && h("div", {
+  }, "Showing the first 1500 — use the area filter or search to narrow down."), shown.length === 0 && h("div", {
     style: {
       color: "#64748b",
       padding: "14px",
@@ -25429,7 +25439,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 25Dec-C")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 25Dec-D")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
