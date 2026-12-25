@@ -21607,7 +21607,14 @@ function SalesmanAssignPanel({
     setEdits(e);
     showToast("Applied to " + shown.length + " customers — press Save to keep it");
   };
-  const download = () => {
+  const download = async () => {
+    try {
+      await loadXLSX();
+    } catch (e) {
+      showToast("Could not load the Excel library — check the internet connection and try again", "error");
+      return;
+    }
+    const XLSX = window.XLSX;
     const rows = [["Customer", "Area", "Salesman", "Pending orders"]].concat(custs.map(c => [c.name, c.area, cur(c), c.pending]));
     const ws = XLSX.utils.aoa_to_sheet(rows);
     ws["!cols"] = [{
@@ -21625,6 +21632,8 @@ function SalesmanAssignPanel({
   };
   const upload = async file => {
     try {
+      await loadXLSX();
+      const XLSX = window.XLSX;
       const wb = XLSX.read(await file.arrayBuffer(), {
         type: "array"
       });
@@ -25420,7 +25429,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 25Dec-B")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 25Dec-C")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
