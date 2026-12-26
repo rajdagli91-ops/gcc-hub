@@ -21546,8 +21546,7 @@ const smTotals = items => items.reduce((t, i) => {
 });
 const smNum = n => (Math.round(n * 10) / 10).toLocaleString("en-IN");
 const smQtyText = t => [t.l > 0 ? smNum(t.l) + " L" : "", t.kg > 0 ? smNum(t.kg) + " kg" : ""].filter(Boolean).join(" + ") || "—";
-// "New today" — same rule as the issuer / admin Orders view: the order was uploaded for the first time
-// today (IST), or one of its pending items was first seen today. The badge disappears at midnight.
+// "New today" (salesman view) — the order's own date is today (IST). The badge disappears at midnight.
 const smIstDay = t => {
   const ms = t && t.toMillis ? t.toMillis() : t && t.seconds ? t.seconds * 1000 : typeof t === "string" ? Date.parse(t) || 0 : 0;
   return ms ? new Intl.DateTimeFormat("en-CA", {
@@ -21558,8 +21557,8 @@ const smNewToday = o => {
   const today = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata"
   }).format(new Date());
-  if (smIstDay(o.importedAt) === today) return true;
-  return (o._items || smPendingItems(o)).some(i => smIstDay(i.firstSeenAt) === today);
+  // Salesman view: an order is "new" only when its order date is today (IST).
+  return smIso(o.orderDate) === today;
 };
 const SM_NEW_BADGE = {
   background: "#a3e635",
@@ -25634,7 +25633,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 26Dec-E")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 26Dec-F")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
