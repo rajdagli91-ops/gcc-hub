@@ -21494,6 +21494,65 @@ const smNames = v => String(v || "").split(/[,;/&\n]+/).map(x => x.trim()).filte
 // An item that has been moved to dispatch / transport prep (stagedForTransport) or dispatched is no longer "pending" for the salesman
 const smPendingItems = o => (o.items || []).filter(i => (parseFloat(i.balanceQty) || 0) > 0 && i.status !== "Dispatched" && !i.stagedForTransport);
 const smIsPending = o => ["Pending", "Partial"].includes(o.status) && smPendingItems(o).length > 0;
+// Pack size from the product name ("… 0.5 L", "… (1 L)", "… 500 ML", "… 0.2kg") → litres / kg per tin.
+// Pending quantity on an order is a count of tins, so litres = tins × pack size.
+const smPack = name => {
+  const all = [...String(name || "").matchAll(/(\d+(?:\.\d+)?)\s*(ltr|litre|lt|l|ml|kg|gm|g)\b/gi)];
+  if (!all.length) return null;
+  const m = all[all.length - 1],
+    n = parseFloat(m[1]),
+    u = m[2].toLowerCase();
+  if (u === "ml") return {
+    l: n / 1000
+  };
+  if (u === "gm" || u === "g") return {
+    kg: n / 1000
+  };
+  if (u === "kg") return {
+    kg: n
+  };
+  return {
+    l: n
+  };
+};
+// totals for a list of items: litres, kg (for kg-packed products) and how many items had no readable pack size
+const smTotals = items => items.reduce((t, i) => {
+  const pk = smPack(i.name),
+    q = parseFloat(i.balanceQty) || 0;
+  if (!pk) t.unknown++;else if (pk.l) t.l += pk.l * q;else t.kg += pk.kg * q;
+  return t;
+}, {
+  l: 0,
+  kg: 0,
+  unknown: 0
+});
+const smNum = n => (Math.round(n * 10) / 10).toLocaleString("en-IN");
+const smQtyText = t => [t.l > 0 ? smNum(t.l) + " L" : "", t.kg > 0 ? smNum(t.kg) + " kg" : ""].filter(Boolean).join(" + ") || "—";
+// "New today" — same rule as the issuer / admin Orders view: the order was uploaded for the first time
+// today (IST), or one of its pending items was first seen today. The badge disappears at midnight.
+const smIstDay = t => {
+  const ms = t && t.toMillis ? t.toMillis() : t && t.seconds ? t.seconds * 1000 : typeof t === "string" ? Date.parse(t) || 0 : 0;
+  return ms ? new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata"
+  }).format(new Date(ms)) : "";
+};
+const smNewToday = o => {
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata"
+  }).format(new Date());
+  if (smIstDay(o.importedAt) === today) return true;
+  return (o._items || smPendingItems(o)).some(i => smIstDay(i.firstSeenAt) === today);
+};
+const SM_NEW_BADGE = {
+  background: "#a3e635",
+  color: "#1a2e05",
+  borderRadius: "5px",
+  padding: "0px 7px",
+  fontSize: "10px",
+  fontWeight: "800",
+  marginLeft: "6px",
+  whiteSpace: "nowrap"
+};
 // Dates from the Tally file sometimes arrive as an Excel serial number (e.g. 46361 = 05-12-2026)
 const smIso = d => {
   const t = String(d || "").trim();
@@ -22027,6 +22086,7 @@ function SalesmanOrdersView({
   const [err, setErr] = useState("");
   const [search, setSearch] = useState("");
   const [areaF, setAreaF] = useState("All");
+  const [newOnly, setNewOnly] = useState(false);
   const [open, setOpen] = useState({});
   useEffect(() => {
     const a = C("orders").where("status", "in", ["Pending", "Partial"]).onSnapshot(s => setOrders(s.docs.map(d => ({
@@ -22063,14 +22123,20 @@ function SalesmanOrdersView({
     });
   });
   // only areas that actually have orders visible to this salesman
-  const areaCounts = {};
+  const areaCounts = {},
+    areaItems = {};
   Object.values(groups).forEach(g => {
     const a = g.route || "(no area)";
     areaCounts[a] = (areaCounts[a] || 0) + 1;
+    (areaItems[a] = areaItems[a] || []).push(...g.orders.flatMap(o => o._items));
   });
   const areaList = Object.keys(areaCounts).sort();
   const areaSel = areaF === "All" || areaCounts[areaF] ? areaF : "All";
-  const list = Object.values(groups).filter(g => (areaSel === "All" || (g.route || "(no area)") === areaSel) && (!search || smKey(g.name).includes(smKey(search)) || g.orders.some(o => smKey(o.voucherNo || "").includes(smKey(search)) || o._items.some(i => smKey(i.name).includes(smKey(search)))))).sort((a, b) => a.name.localeCompare(b.name));
+  Object.values(groups).forEach(g => {
+    g.isNew = g.orders.some(smNewToday);
+  });
+  const newCount = Object.values(groups).filter(g => g.isNew).length;
+  const list = Object.values(groups).filter(g => (!newOnly || g.isNew) && (areaSel === "All" || (g.route || "(no area)") === areaSel) && (!search || smKey(g.name).includes(smKey(search)) || g.orders.some(o => smKey(o.voucherNo || "").includes(smKey(search)) || o._items.some(i => smKey(i.name).includes(smKey(search)))))).sort((a, b) => (b.isNew ? 1 : 0) - (a.isNew ? 1 : 0) || a.name.localeCompare(b.name));
   const totalOrders = Object.values(groups).reduce((n, g) => n + g.orders.length, 0);
   const card = {
     background: "#0b1220",
@@ -22103,7 +22169,7 @@ function SalesmanOrdersView({
       color: "#64748b",
       margin: "3px 0 10px"
     }
-  }, myName, " · ", Object.keys(groups).length, " customers · ", totalOrders, " orders pending"), h("input", {
+  }, myName, " · ", Object.keys(groups).length, " customers · ", totalOrders, " orders pending · ", smQtyText(smTotals(Object.values(areaItems).flat()))), h("input", {
     value: search,
     onChange: e => setSearch(e.target.value),
     placeholder: "Search customer, order no. or product",
@@ -22118,7 +22184,30 @@ function SalesmanOrdersView({
       boxSizing: "border-box",
       marginBottom: "10px"
     }
-  }), areaList.length > 1 && h("div", {
+  }), newCount > 0 && h("button", {
+    onClick: () => setNewOnly(!newOnly),
+    style: {
+      background: newOnly ? "#a3e635" : "#0b1220",
+      color: newOnly ? "#1a2e05" : "#a3e635",
+      border: "1px solid #a3e635",
+      borderRadius: "999px",
+      padding: "5px 12px",
+      fontSize: "12px",
+      fontWeight: "800",
+      cursor: "pointer",
+      marginBottom: "10px"
+    }
+  }, "🆕 New today (" + newCount + ")" + (newOnly ? " ✕" : "")), list.length > 0 && h("div", {
+    style: {
+      fontSize: "12.5px",
+      color: "#fbbf24",
+      fontWeight: "700",
+      margin: "0 0 10px"
+    }
+  }, "Showing ", list.length, " customer", list.length !== 1 ? "s" : "", " · ", list.reduce((n, g) => n + g.orders.length, 0), " orders · ", (() => {
+    const t = smTotals(list.flatMap(g => g.orders.flatMap(o => o._items)));
+    return smQtyText(t) + " pending" + (t.unknown ? "  (" + t.unknown + " item" + (t.unknown !== 1 ? "s" : "") + " without a pack size not counted)" : "");
+  })()), areaList.length > 1 && h("div", {
     style: {
       display: "flex",
       gap: "6px",
@@ -22138,7 +22227,7 @@ function SalesmanOrdersView({
       color: areaSel === a ? "#93c5fd" : "#94a3b8",
       cursor: "pointer"
     }
-  }, a === "All" ? "All areas (" + Object.keys(groups).length + ")" : a + " (" + areaCounts[a] + ")"))), Object.keys(groups).length === 0 && h("div", {
+  }, a === "All" ? "All areas · " + smQtyText(smTotals(Object.values(areaItems).flat())) : a + " · " + areaCounts[a] + " cust · " + smQtyText(smTotals(areaItems[a]))))), Object.keys(groups).length === 0 && h("div", {
     style: {
       ...card,
       color: "#94a3b8",
@@ -22165,7 +22254,9 @@ function SalesmanOrdersView({
       color: "#f1f5f9",
       fontSize: "13.5px"
     }
-  }, g.name), g.route && h("div", {
+  }, g.name, g.isNew && h("span", {
+    style: SM_NEW_BADGE
+  }, "🆕 NEW TODAY")), g.route && h("div", {
     style: {
       fontSize: "11px",
       color: "#64748b"
@@ -22177,7 +22268,7 @@ function SalesmanOrdersView({
       fontWeight: "700",
       whiteSpace: "nowrap"
     }
-  }, g.orders.length, " order", g.orders.length !== 1 ? "s" : "", " ", open[g.key] ? "▲" : "▼")), open[g.key] && g.orders.sort((a, b) => String(a.orderDate || "").localeCompare(String(b.orderDate || ""))).map(o => h("div", {
+  }, g.orders.length, " order", g.orders.length !== 1 ? "s" : "", " · ", smQtyText(smTotals(g.orders.flatMap(o => o._items))), " ", open[g.key] ? "▲" : "▼")), open[g.key] && g.orders.sort((a, b) => String(a.orderDate || "").localeCompare(String(b.orderDate || ""))).map(o => h("div", {
     key: o.id,
     style: {
       marginTop: "10px",
@@ -22194,8 +22285,10 @@ function SalesmanOrdersView({
     style: {
       color: "#cbd5e1"
     }
-  }, o.voucherNo || "—"), " · ordered ", smFmtDate(o.orderDate)), o._items.map((i, x) => {
-    const late = i.dueOn && smIso(i.dueOn) < today;
+  }, o.voucherNo || "—"), smNewToday(o) && h("span", {
+    style: SM_NEW_BADGE
+  }, "🆕 NEW TODAY"), " · ordered ", smFmtDate(o.orderDate)), o._items.map((i, x) => {
+    const it = smTotals([i]);
     return h("div", {
       key: x,
       style: {
@@ -22209,10 +22302,21 @@ function SalesmanOrdersView({
     }, h("span", null, i.name), h("span", {
       style: {
         whiteSpace: "nowrap",
-        color: late ? "#f87171" : "#cbd5e1"
+        color: "#cbd5e1"
       }
-    }, "Pending ", i.balanceQty, i.orderedQty && i.orderedQty !== i.balanceQty ? " of " + i.orderedQty : "", i.dueOn ? " · due " + smFmtDate(i.dueOn) : ""));
-  }))))));
+    }, "Pending ", i.balanceQty, i.orderedQty && i.orderedQty !== i.balanceQty ? " of " + i.orderedQty : "", it.l > 0 || it.kg > 0 ? " · " + smQtyText(it) : ""));
+  }), h("div", {
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      fontSize: "12px",
+      fontWeight: "800",
+      color: "#fbbf24",
+      borderTop: "1px dashed #1e293b",
+      marginTop: "4px",
+      paddingTop: "4px"
+    }
+  }, h("span", null, "Order total"), h("span", null, smQtyText(smTotals(o._items)))))))));
 }
 
 function OrdersTab({
@@ -25475,7 +25579,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 26Dec-A")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 26Dec-B")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
