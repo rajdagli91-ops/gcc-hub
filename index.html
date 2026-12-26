@@ -4241,7 +4241,8 @@ function ComplaintCard({
   c,
   onClick,
   onDelete,
-  role
+  role,
+  isNew
 }) {
   const sc = CS_COL[c.status] || "#94a3b8";
   const cDate = c.complaintDate || c.dateCreated || "";
@@ -4281,7 +4282,17 @@ function ComplaintCard({
       color: "#f1f5f9",
       fontFamily: "'DM Serif Display',serif"
     }
-  }, c.customerName), /*#__PURE__*/React.createElement("span", {
+  }, c.customerName), isNew && /*#__PURE__*/React.createElement("span", {
+    style: {
+      background: "#a3e635",
+      color: "#1a2e05",
+      borderRadius: "5px",
+      padding: "0px 7px",
+      fontSize: "10px",
+      fontWeight: "800",
+      whiteSpace: "nowrap"
+    }
+  }, "🆕 NEW"), /*#__PURE__*/React.createElement("span", {
     style: {
       fontSize: "12px",
       color: "#64748b"
@@ -21553,6 +21564,18 @@ const SM_NEW_BADGE = {
   marginLeft: "6px",
   whiteSpace: "nowrap"
 };
+// Partly dispatched: some of this order has already gone (an item sent in part, or other items sent while this one was left).
+// sent = ordered − pending. An item with nothing sent in an order that is partly dispatched is "left behind".
+const smSent = i => Math.max(0, (parseFloat(i.orderedQty) || 0) - (parseFloat(i.balanceQty) || 0));
+const smOrderPartial = o => o.status === "Partial" || (o.items || []).some(i => i.status === "Dispatched" || i.status === "Partial" || (parseFloat(i.dispatchedQty) || 0) > 0 || smSent(i) > 0);
+const SM_TAG = {
+  borderRadius: "5px",
+  padding: "0px 6px",
+  fontSize: "10px",
+  fontWeight: "800",
+  marginLeft: "6px",
+  whiteSpace: "nowrap"
+};
 // Dates from the Tally file sometimes arrive as an Excel serial number (e.g. 46361 = 05-12-2026)
 const smIso = d => {
   const t = String(d || "").trim();
@@ -22256,7 +22279,13 @@ function SalesmanOrdersView({
     }
   }, g.name, g.isNew && h("span", {
     style: SM_NEW_BADGE
-  }, "🆕 NEW TODAY")), g.route && h("div", {
+  }, "🆕 NEW TODAY"), g.orders.some(smOrderPartial) && h("span", {
+    style: {
+      ...SM_TAG,
+      background: "#1e3a5f",
+      color: "#93c5fd"
+    }
+  }, "◐ PARTLY DISPATCHED")), g.route && h("div", {
     style: {
       fontSize: "11px",
       color: "#64748b"
@@ -22287,7 +22316,14 @@ function SalesmanOrdersView({
     }
   }, o.voucherNo || "—"), smNewToday(o) && h("span", {
     style: SM_NEW_BADGE
-  }, "🆕 NEW TODAY"), " · ordered ", smFmtDate(o.orderDate)), o._items.map((i, x) => {
+  }, "🆕 NEW TODAY"), smOrderPartial(o) && h("span", {
+    style: {
+      ...SM_TAG,
+      background: "#1e3a5f",
+      color: "#93c5fd",
+      border: "1px solid #2563eb"
+    }
+  }, "◐ PARTLY DISPATCHED"), " · ordered ", smFmtDate(o.orderDate)), o._items.map((i, x) => {
     const it = smTotals([i]);
     return h("div", {
       key: x,
@@ -22299,7 +22335,19 @@ function SalesmanOrdersView({
         padding: "3px 0",
         color: "#e2e8f0"
       }
-    }, h("span", null, i.name), h("span", {
+    }, h("span", null, i.name, smSent(i) > 0 ? h("span", {
+      style: {
+        ...SM_TAG,
+        background: "#1e3a5f",
+        color: "#93c5fd"
+      }
+    }, "◐ " + smNum(smSent(i)) + " SENT, " + smNum(parseFloat(i.balanceQty) || 0) + " LEFT") : smOrderPartial(o) ? h("span", {
+      style: {
+        ...SM_TAG,
+        background: "#450a0a",
+        color: "#fca5a5"
+      }
+    }, "⛔ NOT SENT YET") : null), h("span", {
       style: {
         whiteSpace: "nowrap",
         color: "#cbd5e1"
@@ -25579,7 +25627,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 26Dec-B")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 26Dec-D")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -44264,7 +44312,7 @@ function ShadeCorrectionCalc({
 }
 function renderComplaintsAreaToggle(p) {
   var areas = [
-    { key: "complaints", label: "\u26A0\uFE0F Complaints", access: p.hasComplaintsAccess, activeBg: "#1e3a5f", activeColor: "#93c5fd" },
+    { key: "complaints", label: "\u26A0\uFE0F Complaints" + (p.newComplaints > 0 ? " \uD83C\uDD95" + p.newComplaints : ""), access: p.hasComplaintsAccess, activeBg: "#1e3a5f", activeColor: "#93c5fd" },
     { key: "leakage", label: "\uD83D\uDCA7 Leakage", access: p.hasLeakageAccess, activeBg: "#0c2a3a", activeColor: "#67e8f9" },
     { key: "incidents", label: "\uD83D\uDEA8 Incidents", access: p.hasIncidentAccess, activeBg: "#3b0a0a", activeColor: "#fca5a5" },
     { key: "testimonials", label: "\u2B50 Testimonials", access: p.hasTestimonialsAccess, activeBg: "#3f2a0a", activeColor: "#fcd34d" },
@@ -44396,6 +44444,58 @@ function MainApp({
   // Modals/views
   const [activeBatch, setActiveBatch] = useState(null);
   const [activeComplaint, setActiveComplaint] = useState(null);
+  // "New" marking for complaints — per user: a complaint stays marked NEW for each person until THAT person opens it.
+  // Stored in complaint_seen/<email> (so it follows the person to any device), mirrored in localStorage as a fallback.
+  const SEEN_BASELINE = Date.parse("2026-12-26T00:00:00+05:30"); // complaints older than this are never marked new
+  const seenDocId = String(user.email || "").toLowerCase().replace(/[^a-z0-9]/g, "_");
+  const [cSeen, setCSeen] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem("gcc_cseen_" + seenDocId) || "{}") || {};
+    } catch (e) {
+      return {};
+    }
+  });
+  useEffect(() => {
+    if (!user.email) return;
+    return C("complaint_seen").doc(seenDocId).onSnapshot(d => {
+      if (!d.exists) return;
+      const remote = d.data().seen || {};
+      setCSeen(prev => {
+        const merged = {
+          ...prev,
+          ...remote
+        };
+        try {
+          localStorage.setItem("gcc_cseen_" + seenDocId, JSON.stringify(merged));
+        } catch (e) {}
+        return merged;
+      });
+    }, () => {});
+  }, [user.email]);
+  const markComplaintSeen = id => {
+    if (!id || cSeen[id]) return;
+    const now = Date.now();
+    setCSeen(prev => {
+      const n = {
+        ...prev,
+        [id]: now
+      };
+      try {
+        localStorage.setItem("gcc_cseen_" + seenDocId, JSON.stringify(n));
+      } catch (e) {}
+      return n;
+    });
+    C("complaint_seen").doc(seenDocId).set({
+      email: user.email,
+      seen: {
+        [id]: now
+      }
+    }, {
+      merge: true
+    }).catch(() => {});
+  };
+  const complaintCreatedMs = c => c._createdAt && c._createdAt.toMillis ? c._createdAt.toMillis() : c._createdAt && c._createdAt.seconds ? c._createdAt.seconds * 1000 : Date.parse(c.dateCreated || c.complaintDate || "") || 0;
+  const isNewComplaint = c => c.addedBy !== user.email && !cSeen[c.id] && complaintCreatedMs(c) >= SEEN_BASELINE && !(c.status || "").startsWith("Resolved");
   const [activeLeakage, setActiveLeakage] = useState(null);
   const [activeProject, setActiveProject] = useState(null);
   const [viewRM, setViewRM] = useState(null);
@@ -44673,13 +44773,13 @@ function MainApp({
           id: d.id,
           ...d.data()
         }));
-        setComplaints(isSalesOnly ? all.filter(c => c.addedBy === user.email || c.assignedSalesman === user.email) : all);
+        setComplaints(isSalesOnly ? all.filter(c => (c.addedBy === user.email || c.assignedSalesman === user.email) && !(c.status || "").startsWith("Resolved")) : all);
       }, () => C("complaints").onSnapshot(s => {
         const all = s.docs.map(d => ({
           id: d.id,
           ...d.data()
         }));
-        setComplaints(isSalesOnly ? all.filter(c => c.addedBy === user.email || c.assignedSalesman === user.email) : all);
+        setComplaints(isSalesOnly ? all.filter(c => (c.addedBy === user.email || c.assignedSalesman === user.email) && !(c.status || "").startsWith("Resolved")) : all);
       })));
     }
     if (CAN_SEE.leakage.some(r => roles.includes(r))) {
@@ -45670,6 +45770,7 @@ function MainApp({
   })), tab === "complaints" && /*#__PURE__*/React.createElement(React.Fragment, null, renderComplaintsAreaToggle({
     hasComplaintsAccess,
     hasLeakageAccess,
+    newComplaints: complaints.filter(isNewComplaint).length,
     hasIncidentAccess,
     hasTestimonialsAccess,
     hasEnquiriesAccess,
@@ -45783,7 +45884,11 @@ function MainApp({
   }, "No complaints found.", role === "sales" ? " Click + Add Complaint." : "")) : complaintGroupBy === "list" ? fc.map(c => /*#__PURE__*/React.createElement(ComplaintCard, {
     key: c.id,
     c: c,
-    onClick: () => setActiveComplaint(c),
+    isNew: isNewComplaint(c),
+    onClick: () => {
+      markComplaintSeen(c.id);
+      setActiveComplaint(c);
+    },
     onDelete: async id => {
       if (!confirm("Delete?")) return;
       await C("complaints").doc(id).delete();
@@ -45848,7 +45953,11 @@ function MainApp({
       }, unresolvedCount, " unresolved")), g.complaints.map(c => /*#__PURE__*/React.createElement(ComplaintCard, {
         key: c.id,
         c: c,
-        onClick: () => setActiveComplaint(c),
+        isNew: isNewComplaint(c),
+        onClick: () => {
+          markComplaintSeen(c.id);
+          setActiveComplaint(c);
+        },
         onDelete: async id => {
           if (!confirm("Delete?")) return;
           await C("complaints").doc(id).delete();
