@@ -21470,7 +21470,7 @@ function parseSalesOrderRows(raw, custMap) {
             rate: parseFloat(row[6]) || 0,
             discount: parseFloat(row[7]) || 0,
             value: parseFloat(row[8]) || 0,
-            dueOn: String(row[9] || "").slice(0, 10),
+            dueOn: typeof row[9] === "number" && row[9] > 20000 && row[9] < 80000 ? new Date(Date.UTC(1899, 11, 30) + Math.floor(row[9]) * 86400000).toISOString().slice(0, 10) : String(row[9] || "").slice(0, 10),
             dispatchedQty: 0,
             status: "Pending"
           });
@@ -21491,11 +21491,18 @@ function parseSalesOrderRows(raw, custMap) {
 // ══════════════════════════════════════════════════════════
 const smKey = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 const smNames = v => String(v || "").split(/[,;/&\n]+/).map(x => x.trim()).filter(Boolean);
-const smPendingItems = o => (o.items || []).filter(i => (parseFloat(i.balanceQty) || 0) > 0 && i.status !== "Dispatched");
+// An item that has been moved to dispatch / transport prep (stagedForTransport) or dispatched is no longer "pending" for the salesman
+const smPendingItems = o => (o.items || []).filter(i => (parseFloat(i.balanceQty) || 0) > 0 && i.status !== "Dispatched" && !i.stagedForTransport);
 const smIsPending = o => ["Pending", "Partial"].includes(o.status) && smPendingItems(o).length > 0;
+// Dates from the Tally file sometimes arrive as an Excel serial number (e.g. 46361 = 05-12-2026)
+const smIso = d => {
+  const t = String(d || "").trim();
+  if (/^\d{5}$/.test(t)) return new Date(Date.UTC(1899, 11, 30) + parseInt(t) * 86400000).toISOString().slice(0, 10);
+  return t.slice(0, 10);
+};
 const smFmtDate = d => {
-  const m = String(d || "").slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  return m ? m[3] + "-" + m[2] + "-" + m[1] : String(d || "").slice(0, 10);
+  const m = smIso(d).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? m[3] + "-" + m[2] + "-" + m[1] : smIso(d);
 };
 function SalesmanAssignPanel({
   orders,
@@ -22019,6 +22026,7 @@ function SalesmanOrdersView({
   const [routes, setRoutes] = useState({});
   const [err, setErr] = useState("");
   const [search, setSearch] = useState("");
+  const [areaF, setAreaF] = useState("All");
   const [open, setOpen] = useState({});
   useEffect(() => {
     const a = C("orders").where("status", "in", ["Pending", "Partial"]).onSnapshot(s => setOrders(s.docs.map(d => ({
@@ -22054,7 +22062,15 @@ function SalesmanOrdersView({
       _items: items
     });
   });
-  const list = Object.values(groups).filter(g => !search || smKey(g.name).includes(smKey(search)) || g.orders.some(o => smKey(o.voucherNo || "").includes(smKey(search)) || o._items.some(i => smKey(i.name).includes(smKey(search))))).sort((a, b) => a.name.localeCompare(b.name));
+  // only areas that actually have orders visible to this salesman
+  const areaCounts = {};
+  Object.values(groups).forEach(g => {
+    const a = g.route || "(no area)";
+    areaCounts[a] = (areaCounts[a] || 0) + 1;
+  });
+  const areaList = Object.keys(areaCounts).sort();
+  const areaSel = areaF === "All" || areaCounts[areaF] ? areaF : "All";
+  const list = Object.values(groups).filter(g => (areaSel === "All" || (g.route || "(no area)") === areaSel) && (!search || smKey(g.name).includes(smKey(search)) || g.orders.some(o => smKey(o.voucherNo || "").includes(smKey(search)) || o._items.some(i => smKey(i.name).includes(smKey(search)))))).sort((a, b) => a.name.localeCompare(b.name));
   const totalOrders = Object.values(groups).reduce((n, g) => n + g.orders.length, 0);
   const card = {
     background: "#0b1220",
@@ -22102,7 +22118,27 @@ function SalesmanOrdersView({
       boxSizing: "border-box",
       marginBottom: "10px"
     }
-  }), Object.keys(groups).length === 0 && h("div", {
+  }), areaList.length > 1 && h("div", {
+    style: {
+      display: "flex",
+      gap: "6px",
+      flexWrap: "wrap",
+      marginBottom: "10px"
+    }
+  }, ["All", ...areaList].map(a => h("button", {
+    key: a,
+    onClick: () => setAreaF(a),
+    style: {
+      background: areaSel === a ? "#1e3a5f" : "#0b1220",
+      border: "1px solid " + (areaSel === a ? "#3b82f6" : "#1e293b"),
+      borderRadius: "999px",
+      padding: "5px 12px",
+      fontSize: "12px",
+      fontWeight: "700",
+      color: areaSel === a ? "#93c5fd" : "#94a3b8",
+      cursor: "pointer"
+    }
+  }, a === "All" ? "All areas (" + Object.keys(groups).length + ")" : a + " (" + areaCounts[a] + ")"))), Object.keys(groups).length === 0 && h("div", {
     style: {
       ...card,
       color: "#94a3b8",
@@ -22159,7 +22195,7 @@ function SalesmanOrdersView({
       color: "#cbd5e1"
     }
   }, o.voucherNo || "—"), " · ordered ", smFmtDate(o.orderDate)), o._items.map((i, x) => {
-    const late = i.dueOn && String(i.dueOn).slice(0, 10) < today;
+    const late = i.dueOn && smIso(i.dueOn) < today;
     return h("div", {
       key: x,
       style: {
@@ -25439,7 +25475,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 25Dec-D")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 26Dec-A")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
