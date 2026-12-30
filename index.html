@@ -4747,11 +4747,14 @@ function LeakageWorkspace({
     label: "Product Name"
   }, /*#__PURE__*/React.createElement("input", {
     style: inp,
+    list: "gccProdEditList",
     value: editForm.productName,
     onChange: e => setEditForm({
       ...editForm,
       productName: e.target.value
     })
+  }), /*#__PURE__*/React.createElement(ProductDatalist, {
+    id: "gccProdEditList"
   })), /*#__PURE__*/React.createElement(Field, {
     label: "Batch No"
   }, /*#__PURE__*/React.createElement("input", {
@@ -5618,11 +5621,14 @@ function ComplaintWorkspace({
     label: "Product Name"
   }, /*#__PURE__*/React.createElement("input", {
     style: inp,
+    list: "gccProdEditList",
     value: editForm.productName,
     onChange: e => setEditForm({
       ...editForm,
       productName: e.target.value
     })
+  }), /*#__PURE__*/React.createElement(ProductDatalist, {
+    id: "gccProdEditList"
   })), /*#__PURE__*/React.createElement(Field, {
     label: "Batch No"
   }, /*#__PURE__*/React.createElement("input", {
@@ -11118,11 +11124,10 @@ function EnquiryDetail({
     placeholder: "e.g. ABC Distributors"
   })), /*#__PURE__*/React.createElement(Field, {
     label: "Products Purchased *"
-  }, /*#__PURE__*/React.createElement("input", {
+  }, /*#__PURE__*/React.createElement(ProductMultiInput, {
     style: inp,
     value: existingCustomerProducts,
-    onChange: e => setExistingCustomerProducts(e.target.value),
-    placeholder: "e.g. VEEBEE Enamel, PU White Pop"
+    onChange: setExistingCustomerProducts
   }))), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -11642,14 +11647,14 @@ function EnquiriesTab({
     placeholder: "Referral, Cold call, Website..."
   }))), /*#__PURE__*/React.createElement(Grid2, null, /*#__PURE__*/React.createElement(Field, {
     label: "Product Interest"
-  }, /*#__PURE__*/React.createElement("input", {
+  }, /*#__PURE__*/React.createElement(ProductMultiInput, {
     style: inp,
     value: form.productInterest,
-    onChange: e => setForm({
+    onChange: v => setForm({
       ...form,
-      productInterest: e.target.value
+      productInterest: v
     }),
-    placeholder: "e.g. Industrial enamel, 200L/month"
+    placeholder: "Pick products from the list, or type (e.g. 200L/month) and press Enter"
   })), /*#__PURE__*/React.createElement(Field, {
     label: "Enquiry Date"
   }, /*#__PURE__*/React.createElement("input", {
@@ -12078,12 +12083,15 @@ ${imgs.length > 0 ? `<div class="photos">${imgs.slice(0, 4).map(i => `<img src="
     label: "Product Used"
   }, /*#__PURE__*/React.createElement("input", {
     style: inp,
+    list: "gccProdTestiList",
     value: form.product,
     onChange: e => setForm({
       ...form,
       product: e.target.value
     }),
-    placeholder: "e.g. Interior Emulsion White"
+    placeholder: "Pick a product from the list (or type)"
+  }), /*#__PURE__*/React.createElement(ProductDatalist, {
+    id: "gccProdTestiList"
   })), /*#__PURE__*/React.createElement(Field, {
     label: "Rating"
   }, /*#__PURE__*/React.createElement("select", {
@@ -25633,7 +25641,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 26Dec-F")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 30Dec-B")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -32412,6 +32420,127 @@ const autoAddNewProducts = async (names, userEmail) => {
   return result;
 };
 
+// ── Product catalogue (fg_products) shared by every product box — one live listener, so a product added
+// by an order upload (or by hand) shows up in every drop-down at once ──
+const __prodCat = {
+  names: [],
+  subs: new Set(),
+  started: false
+};
+function useProductCatalogue(active = true) {
+  const [names, setNames] = useState(__prodCat.names);
+  useEffect(() => {
+    if (!active) return;
+    __prodCat.subs.add(setNames);
+    setNames(__prodCat.names);
+    if (!__prodCat.started) {
+      __prodCat.started = true;
+      C("fg_products").onSnapshot(sn => {
+        __prodCat.names = [...new Set(sn.docs.map(d => String(d.data().name || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+        __prodCat.subs.forEach(f => f(__prodCat.names));
+      }, () => {
+        __prodCat.started = false;
+      });
+    }
+    return () => {
+      __prodCat.subs.delete(setNames);
+    };
+  }, [active]);
+  return names;
+}
+function ProductDatalist({
+  id,
+  names: given
+}) {
+  const own = useProductCatalogue(!given);
+  const names = given || own;
+  return React.createElement("datalist", {
+    id
+  }, names.map(n => React.createElement("option", {
+    key: n,
+    value: n
+  })));
+}
+// Several products in one text value (comma separated): pick from the catalogue or type, shown as removable chips.
+function ProductMultiInput({
+  value,
+  onChange,
+  placeholder,
+  style
+}) {
+  const names = useProductCatalogue(true);
+  const [txt, setTxt] = useState("");
+  const parts = String(value || "").split(",").map(x => x.trim()).filter(Boolean);
+  const commit = raw => {
+    const t = String(raw || "").trim().replace(/\s+/g, " ");
+    if (!t) return;
+    const key = x => String(x).toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!parts.some(x => key(x) === key(t))) onChange([...parts, t].join(", "));
+    setTxt("");
+  };
+  return React.createElement("div", null, parts.length > 0 && React.createElement("div", {
+    style: {
+      display: "flex",
+      flexWrap: "wrap",
+      gap: "5px",
+      marginBottom: "6px"
+    }
+  }, parts.map((x, i) => React.createElement("span", {
+    key: i,
+    style: {
+      background: "#1e3a5f",
+      color: "#e2e8f0",
+      borderRadius: "999px",
+      padding: "3px 10px",
+      fontSize: "12px"
+    }
+  }, x, " ", React.createElement("span", {
+    onClick: () => onChange(parts.filter((_, j) => j !== i).join(", ")),
+    style: {
+      cursor: "pointer",
+      color: "#f87171",
+      marginLeft: "4px"
+    }
+  }, "✕")))), React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: "6px"
+    }
+  }, React.createElement("input", {
+    list: "gccProdMultiList",
+    value: txt,
+    onChange: e => {
+      const v = e.target.value;
+      setTxt(v);
+      if (names.includes(v)) commit(v);
+    },
+    onKeyDown: e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commit(txt);
+      }
+    },
+    placeholder: placeholder || "Pick a product from the list (or type) and press Enter",
+    style: {
+      ...style,
+      flex: 1
+    }
+  }), React.createElement("button", {
+    type: "button",
+    onClick: () => commit(txt),
+    style: {
+      background: "#1e3a5f",
+      color: "#e2e8f0",
+      border: "none",
+      borderRadius: "8px",
+      padding: "0 12px",
+      cursor: "pointer"
+    }
+  }, "+ Add")), React.createElement(ProductDatalist, {
+    id: "gccProdMultiList",
+    names
+  }));
+}
 function IncidentTab({
   user,
   showToast,
@@ -32462,6 +32591,9 @@ function IncidentTab({
   const [newType, setNewType] = useState("");
   const [custNames, setCustNames] = useState([]);
   const [custLoaded, setCustLoaded] = useState(false);
+  const prodNames = useProductCatalogue(!!form);
+  const [addingType, setAddingType] = useState(false);
+  const [formNewType, setFormNewType] = useState("");
   // customer names already in the system (from orders) — loaded once, only when the form is first opened
   useEffect(() => {
     if (!form || custLoaded) return;
@@ -32520,7 +32652,13 @@ function IncidentTab({
     month: "short",
     year: "numeric"
   }) : "";
-  const qtyStr = i => i.qty ? i.qty + " " + (i.unit || "") : "";
+  // products on a report: new reports hold a list; older reports hold one product / qty / unit
+  const linesOf = i => Array.isArray(i.products) && i.products.length ? i.products.filter(p => p && (p.name || p.qty)) : i.product || i.qty ? [{
+    name: i.product || "",
+    qty: i.qty || "",
+    unit: i.unit || ""
+  }] : [];
+  const qtyStr = i => linesOf(i).map(p => [p.name, p.qty ? p.qty + " " + (p.unit || "") : ""].filter(Boolean).join(" ")).join(" + ");
   const card = {
     background: "#0b1220",
     border: "1px solid #1e293b",
@@ -32563,9 +32701,11 @@ function IncidentTab({
     noCustomer: false,
     invoiceNo: "",
     place: "",
-    product: "",
-    qty: "",
-    unit: "kg",
+    products: [{
+      name: "",
+      qty: "",
+      unit: "kg"
+    }],
     employees: [],
     description: "",
     action: "",
@@ -32625,9 +32765,14 @@ function IncidentTab({
         noCustomer: !!form.noCustomer,
         invoiceNo: form.invoiceNo.trim(),
         place: form.place.trim(),
-        product: form.product.trim(),
-        qty: form.qty === "" ? "" : String(form.qty).trim(),
-        unit: form.unit,
+        products: (form.products || []).map(p => ({
+          name: String(p.name || "").trim(),
+          qty: p.qty === "" || p.qty == null ? "" : String(p.qty).trim(),
+          unit: p.unit || "kg"
+        })).filter(p => p.name || p.qty),
+        product: "",
+        qty: "",
+        unit: "",
         employees: emps,
         description: form.description.trim(),
         action: form.action.trim(),
@@ -32681,15 +32826,17 @@ function IncidentTab({
     s[e.role] = (s[e.role] || 0) + 1;
     if (e.role === "responsible") {
       s.types[i.type] = (s.types[i.type] || 0) + 1;
-      const q = parseFloat(i.qty);
-      if (q) s.qty[i.unit || ""] = (s.qty[i.unit || ""] || 0) + q;
+      linesOf(i).forEach(p => {
+        const q = parseFloat(p.qty);
+        if (q) s.qty[p.unit || ""] = (s.qty[p.unit || ""] || 0) + q;
+      });
     }
   }));
   const sumRows = Object.values(sum).sort((a, b) => b.responsible - a.responsible || b.involved - a.involved || a.name.localeCompare(b.name));
   const qtyObj = o => Object.keys(o).length ? Object.entries(o).map(([u, v]) => Math.round(v * 100) / 100 + " " + u).join(" · ") : "—";
-  const exportLog = () => dl("Incident_reports_FY" + fyLabel(fy) + ".csv", [["Date", "Type", "Customer", "Invoice", "Place", "Product", "Qty", "Unit", "Responsible", "Involved", "Not at fault", "What happened", "Action taken", "Added by"]].concat(shown.map(i => {
+  const exportLog = () => dl("Incident_reports_FY" + fyLabel(fy) + ".csv", [["Date", "Type", "Customer", "Invoice", "Place", "Products (qty)", "Responsible", "Involved", "Not at fault", "What happened", "Action taken", "Added by"]].concat(shown.map(i => {
     const by = k => (i.employees || []).filter(e => e.role === k).map(e => e.name).join("; ");
-    return [i.date, i.type, i.customerName, i.invoiceNo, i.place, i.product, i.qty, i.unit, by("responsible"), by("involved"), by("notfault"), i.description, i.action, i.addedBy];
+    return [i.date, i.type, i.customerName, i.invoiceNo, i.place, qtyStr(i), by("responsible"), by("involved"), by("notfault"), i.description, i.action, i.addedBy];
   })));
   const exportSum = () => dl("Incident_summary_by_employee_FY" + fyLabel(fy) + ".csv", [["Employee", "Responsible", "Involved", "Not at fault", "Quantity lost (as responsible)", "Types (as responsible)"]].concat(sumRows.map(s => [s.name, s.responsible, s.involved, s.notfault, qtyObj(s.qty), Object.entries(s.types).map(([t, n]) => t + " x" + n).join("; ")])));
   const tabBtn = (k, label) => h("button", {
@@ -32758,16 +32905,53 @@ function IncidentTab({
   })), h("div", null, h("label", {
     style: lbl
   }, "Type *"), h("select", {
-    value: form.type,
-    onChange: e => setForm({
-      ...form,
-      type: e.target.value
-    }),
+    value: addingType ? "__new__" : form.type,
+    onChange: e => {
+      if (e.target.value === "__new__") {
+        setAddingType(true);
+      } else {
+        setAddingType(false);
+        setForm({
+          ...form,
+          type: e.target.value
+        });
+      }
+    },
     style: inp
   }, cfg.types.map(t => h("option", {
     key: t,
     value: t
-  }, t)))), h("div", null, h("label", {
+  }, t)), h("option", {
+    value: "__new__"
+  }, "＋ Add a new type…")), addingType && h("div", {
+    style: {
+      display: "flex",
+      gap: "6px",
+      marginTop: "6px"
+    }
+  }, h("input", {
+    value: formNewType,
+    onChange: e => setFormNewType(e.target.value),
+    placeholder: "Name of the new incident type",
+    style: inp
+  }), h("button", {
+    onClick: () => {
+      const t = formNewType.trim().replace(/\s+/g, " ");
+      if (!t) return;
+      const known = cfg.types.find(x => nrm(x) === nrm(t));
+      if (!known) saveCfg({
+        ...cfg,
+        types: [...cfg.types, t]
+      });
+      setForm({
+        ...form,
+        type: known || t
+      });
+      setFormNewType("");
+      setAddingType(false);
+    },
+    style: btn
+  }, "Add"))), h("div", null, h("label", {
     style: lbl
   }, "Customer name"), form.noCustomer ? h("div", {
     style: {
@@ -32825,44 +33009,87 @@ function IncidentTab({
     }),
     placeholder: "e.g. tempo MH-04…, Panvel road, filling area",
     style: inp
-  })), h("div", null, h("label", {
-    style: lbl
-  }, "Product"), h("input", {
-    value: form.product,
-    onChange: e => setForm({
-      ...form,
-      product: e.target.value
-    }),
-    style: inp
-  })), h("div", null, h("label", {
-    style: lbl
-  }, "Quantity involved"), h("div", {
+  })), h("div", {
     style: {
-      display: "flex",
-      gap: "6px"
+      gridColumn: "1 / -1"
     }
-  }, h("input", {
-    type: "number",
-    step: "any",
-    value: form.qty,
-    onChange: e => setForm({
+  }, h("label", {
+    style: lbl
+  }, "Products involved & quantity (add as many as needed)"), (form.products || []).map((p, ix) => {
+    const setP = patch => setForm({
       ...form,
-      qty: e.target.value
-    }),
-    style: inp
-  }), h("select", {
-    value: form.unit,
-    onChange: e => setForm({
+      products: form.products.map((x, j) => j === ix ? {
+        ...x,
+        ...patch
+      } : x)
+    });
+    return h("div", {
+      key: ix,
+      style: {
+        display: "flex",
+        gap: "6px",
+        marginBottom: "6px",
+        flexWrap: "wrap"
+      }
+    }, h("input", {
+      list: "incProdList",
+      value: p.name,
+      onChange: e => setP({
+        name: e.target.value
+      }),
+      placeholder: "Pick a product from the list (or type)",
+      style: {
+        ...inp,
+        flex: "1 1 220px",
+        width: "auto"
+      }
+    }), h("input", {
+      type: "number",
+      step: "any",
+      value: p.qty,
+      onChange: e => setP({
+        qty: e.target.value
+      }),
+      placeholder: "Qty",
+      style: {
+        ...inp,
+        width: "90px"
+      }
+    }), h("select", {
+      value: p.unit,
+      onChange: e => setP({
+        unit: e.target.value
+      }),
+      style: {
+        ...inp,
+        width: "90px"
+      }
+    }, ["kg", "L", "tins", "cartons", "nos"].map(u => h("option", {
+      key: u
+    }, u))), form.products.length > 1 && h("button", {
+      onClick: () => setForm({
+        ...form,
+        products: form.products.filter((x, j) => j !== ix)
+      }),
+      style: btn,
+      title: "Remove this product"
+    }, "✕"));
+  }), h("datalist", {
+    id: "incProdList"
+  }, prodNames.map(n => h("option", {
+    key: n,
+    value: n
+  }))), h("button", {
+    onClick: () => setForm({
       ...form,
-      unit: e.target.value
+      products: [...(form.products || []), {
+        name: "",
+        qty: "",
+        unit: "kg"
+      }]
     }),
-    style: {
-      ...inp,
-      width: "90px"
-    }
-  }, ["kg", "L", "tins", "cartons", "nos"].map(u => h("option", {
-    key: u
-  }, u)))))), h("div", {
+    style: btn
+  }, "+ Add another product"))), h("div", {
     style: {
       marginTop: "12px"
     }
@@ -33051,7 +33278,7 @@ function IncidentTab({
         color: "#94a3b8",
         margin: "3px 0 6px"
       }
-    }, [i.customerName, i.product, qtyStr(i), i.invoiceNo && "Inv " + i.invoiceNo].filter(Boolean).join(" · ")), h("div", null, (i.employees || []).map((e, x) => chip(e, x, false)))), open && h("div", {
+    }, [i.customerName, qtyStr(i), i.invoiceNo && "Inv " + i.invoiceNo].filter(Boolean).join(" · ")), h("div", null, (i.employees || []).map((e, x) => chip(e, x, false)))), open && h("div", {
       style: {
         marginTop: "8px",
         borderTop: "1px solid #1e293b",
@@ -33079,8 +33306,11 @@ function IncidentTab({
         setForm({
           ...blank(),
           ...i,
-          qty: i.qty || "",
-          unit: i.unit || "kg",
+          products: linesOf(i).length ? linesOf(i).map(p => ({
+            name: p.name || "",
+            qty: p.qty || "",
+            unit: p.unit || "kg"
+          })) : blank().products,
           files: i.files || [],
           employees: i.employees || []
         });
@@ -44539,12 +44769,7 @@ function MainApp({
   };
   const [showAddComplaint, setShowAddComplaint] = useState(false);
   const [showAddLeakage, setShowAddLeakage] = useState(false);
-  const [productSuggest, setProductSuggest] = useState([]);
-  // product names for the complaint / leakage forms — loaded only when one of them is opened
-  useEffect(() => {
-    if (!(showAddComplaint || showAddLeakage) || productSuggest.length) return;
-    C("fg_products").get().then(sn => setProductSuggest([...new Set(sn.docs.map(d => productFamilyOf(d.data().name || "")).filter(Boolean))].sort((a, b) => a.localeCompare(b)))).catch(() => {});
-  }, [showAddComplaint, showAddLeakage]);
+  const productSuggest = useProductCatalogue(showAddComplaint || showAddLeakage); // full catalogue names, live
   const [showAddProject, setShowAddProject] = useState(false);
   const [showAddRM, setShowAddRM] = useState(false);
   const [editProject, setEditProject] = useState(null);
