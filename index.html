@@ -598,7 +598,8 @@ const ROLE_LABELS = {
   sales: "💼 Sales",
   store: "🏪 Store",
   ho: "📞 HO",
-  production: "🏭 Production Operator"
+  production: "🏭 Production Operator",
+  driver: "🚚 Driver"
 };
 const ROLE_COLORS = {
   admin: "#3b82f6",
@@ -607,7 +608,8 @@ const ROLE_COLORS = {
   sales: "#a855f7",
   store: "#38bdf8",
   ho: "#ec4899",
-  production: "#f97316"
+  production: "#f97316",
+  driver: "#14b8a6"
 };
 
 // ── Granular Permissions System ──
@@ -800,6 +802,7 @@ const ROLE_DEFAULT_PERMS = {
   sales: ["complaints_add", "complaints_view_all", "leakage_add", "tasks_own", "testimonials", "enquiries_update", "orders_mine"],
   store: ["stock_view", "stock_consume", "stock_tomake", "tasks_own", "orders_view", "orders_dispatch"],
   production: ["batches_view", "tasks_own", "grinding_view", "grinding_add"],
+  driver: ["driver_trip"],
   ho: ["enquiries_create", "enquiries_view_all", "complaints_view_all", "leakage_view_all", "leakage_respond", "tasks_own"]
 };
 // Check if user has a specific permission (supports both old roles and new permissions)
@@ -12509,7 +12512,7 @@ function UsersTab({
     style: sl,
     value: createRole,
     onChange: e => setCreateRole(e.target.value)
-  }, ["admin", "issuer", "qc", "sales", "store", "ho", "production"].map(r => /*#__PURE__*/React.createElement("option", {
+  }, ["admin", "issuer", "qc", "sales", "store", "ho", "production", "driver"].map(r => /*#__PURE__*/React.createElement("option", {
     key: r,
     value: r
   }, ROLE_LABELS[r])))), /*#__PURE__*/React.createElement(Field, {
@@ -22112,6 +22115,996 @@ function SalesmanAssignPanel({
 }
 
 // What a salesman sees: pending orders of the customers assigned to him — items and quantities only.
+// ══════════════════════════════════════════════════════════
+// DRIVER TRIPS — issuer ticks dispatched direct deliveries and picks a driver; the driver sees them in
+// delivery sequence, marks each delivered with a photo, and shares the vehicle's live location.
+//   delivery_trips/trip_<date>_<driver>   {date, driverEmail, driverName, vehicle, stops:[…]}
+//   delivery_proofs/<tripId>__<stopKey>   {files (photos), receivedBy, note}
+//   vehicle_locations/<driver>            {lat, lng, acc, at, …}   (last known position)
+// ══════════════════════════════════════════════════════════
+const drvKey = e => String(e || "").toLowerCase().replace(/[^a-z0-9]/g, "_");
+const drvToday = () => new Date().toLocaleDateString("en-CA", {
+  timeZone: "Asia/Kolkata"
+});
+const drvStopId = g => normalize(g.partyName || "") + "|" + normalize(g.route || "") + "|" + normalize(g.siteLabel || "");
+const drvTripId = (date, email) => "trip_" + date + "_" + drvKey(email);
+const drvAgo = iso => {
+  const ms = Date.now() - (Date.parse(iso) || 0);
+  if (!(ms > 0)) return "just now";
+  const m = Math.round(ms / 60000);
+  return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " d ago";
+};
+const drvVolText = items => {
+  const t = {};
+  (items || []).forEach(i => {
+    if (i.vol && i.vol.unit) t[i.vol.unit] = (t[i.vol.unit] || 0) + (parseFloat(i.vol.vol) || 0);
+  });
+  return Object.entries(t).map(([u, v]) => Math.round(v * 100) / 100 + " " + u).join(" + ");
+};
+const drvMapUrl = (stop, pins) => {
+  const p = pins && pins[normalize(stop.partyName || "")];
+  if (p && p.lat && p.lng) return "https://www.google.com/maps/dir/?api=1&destination=" + p.lat + "," + p.lng;
+  return "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent([stop.partyName, stop.siteLabel, stop.route].filter(Boolean).join(" "));
+};
+// merge the "today's dispatch" and "dispatched" groups into one list of direct deliveries for a date, in sequence order
+const drvBuildGroups = (groups, date) => {
+  const m = new Map();
+  (groups || []).forEach(g => {
+    if (!g.isDirect) return;
+    const items = (g.items || []).filter(i => (i.dispatchDate || "") === date);
+    if (!items.length) return;
+    const id = drvStopId(g);
+    if (!m.has(id)) m.set(id, {
+      id,
+      partyName: g.partyName,
+      route: g.route || "",
+      siteLabel: g.siteLabel || "",
+      items: []
+    });
+    const tgt = m.get(id);
+    items.forEach(i => {
+      if (!tgt.items.some(x => x.orderId === i.orderId && x.name === i.name)) tgt.items.push({
+        name: i.name,
+        qty: i.qty,
+        vol: i.vol || null,
+        voucherNo: i.voucherNo || "",
+        orderId: i.orderId || ""
+      });
+    });
+  });
+  // keep the order the groups arrived in (already in delivery-sequence order)
+  const order = [];
+  (groups || []).forEach(g => {
+    const id = drvStopId(g);
+    if (m.has(id) && !order.includes(id)) order.push(id);
+  });
+  return order.map(id => m.get(id));
+};
+function DriverTripsInner({
+  groups,
+  allProfiles,
+  allRoles,
+  user,
+  showToast
+}) {
+  const h = React.createElement;
+  const [date, setDate] = useState(drvToday());
+  const [trips, setTrips] = useState([]);
+  const [locs, setLocs] = useState([]);
+  const [sel, setSel] = useState({});
+  const [driver, setDriver] = useState("");
+  const [vehicle, setVehicle] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [proofView, setProofView] = useState(null);
+  const drivers = Object.keys(allProfiles || {}).filter(e => ((allRoles || {})[e] || []).includes("driver"));
+  const nameOf = e => (allProfiles || {})[e]?.displayName || String(e || "").split("@")[0];
+  useEffect(() => C("delivery_trips").where("date", "==", date).onSnapshot(s => setTrips(s.docs.map(d => ({
+    id: d.id,
+    ...d.data()
+  }))), e => showToast("Could not read driver trips: " + e.message, "error")), [date]);
+  useEffect(() => C("vehicle_locations").onSnapshot(s => setLocs(s.docs.map(d => ({
+    id: d.id,
+    ...d.data()
+  }))), () => {}), []);
+  const list = drvBuildGroups(groups, date);
+  const assigned = {};
+  trips.forEach(t => (t.stops || []).forEach(s => {
+    assigned[s.id] = {
+      trip: t,
+      stop: s
+    };
+  }));
+  const pick = id => setSel(x => ({
+    ...x,
+    [id]: !x[id]
+  }));
+  const freeIds = list.filter(g => !assigned[g.id] || assigned[g.id].stop.status === "pending").map(g => g.id);
+  const assign = async () => {
+    const chosen = list.filter(g => sel[g.id]);
+    if (!chosen.length) return showToast("Tick at least one customer", "error");
+    if (!driver) return showToast("Choose the driver", "error");
+    setBusy(true);
+    try {
+      const tid = drvTripId(date, driver);
+      const writes = {};
+      const base = t => writes[t.id] || (writes[t.id] = {
+        ...t,
+        stops: [...(t.stops || [])]
+      });
+      let mine = trips.find(t => t.id === tid) || {
+        id: tid,
+        date,
+        driverEmail: driver,
+        driverName: nameOf(driver),
+        vehicle: "",
+        stops: [],
+        createdBy: user.email,
+        createdAt: new Date().toISOString()
+      };
+      mine = base(mine);
+      if (vehicle.trim()) mine.vehicle = vehicle.trim();
+      chosen.forEach(g => {
+        // take it off any other driver's list if not yet delivered
+        trips.forEach(t => {
+          if (t.id === tid) return;
+          const st = (t.stops || []).find(s => s.id === g.id);
+          if (st && st.status === "pending") base(t).stops = base(t).stops.filter(s => s.id !== g.id);
+        });
+        const seq = list.findIndex(x => x.id === g.id);
+        const ex = mine.stops.find(s => s.id === g.id);
+        if (ex && ex.status !== "pending") return; // already delivered / failed — leave as is
+        const stop = {
+          id: g.id,
+          seq,
+          partyName: g.partyName,
+          route: g.route,
+          siteLabel: g.siteLabel,
+          items: g.items,
+          status: "pending"
+        };
+        mine.stops = ex ? mine.stops.map(s => s.id === g.id ? {
+          ...ex,
+          ...stop
+        } : s) : [...mine.stops, stop];
+      });
+      mine.stops.sort((a, b) => (a.seq || 0) - (b.seq || 0));
+      await Promise.all(Object.values(writes).map(t => {
+        const {
+          id,
+          ...data
+        } = t;
+        return C("delivery_trips").doc(id).set(san({
+          ...data,
+          updatedAt: new Date().toISOString(),
+          updatedBy: user.email
+        }));
+      }));
+      showToast(chosen.length + " customer" + (chosen.length > 1 ? "s" : "") + " assigned to " + nameOf(driver) + " ✓");
+      setSel({});
+    } catch (e) {
+      showToast("Could not assign: " + e.message, "error");
+    }
+    setBusy(false);
+  };
+  const unassign = async (g, a) => {
+    try {
+      const t = a.trip;
+      await C("delivery_trips").doc(t.id).update({
+        stops: (t.stops || []).filter(s => s.id !== g.id),
+        updatedAt: new Date().toISOString(),
+        updatedBy: user.email
+      });
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+  };
+  const seeProof = async (t, s) => {
+    try {
+      const d = await C("delivery_proofs").doc(t.id + "__" + drvKey(s.id)).get();
+      setProofView({
+        s,
+        data: d.exists ? d.data() : null
+      });
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+  };
+  const card = {
+    background: "#0b1220",
+    border: "1px solid #1e293b",
+    borderRadius: "10px",
+    padding: "10px 12px",
+    marginBottom: "8px"
+  };
+  const inp = {
+    background: "#060d1a",
+    border: "1px solid #1e293b",
+    borderRadius: "7px",
+    padding: "7px 9px",
+    color: "#e2e8f0",
+    fontSize: "13px"
+  };
+  const btn = {
+    background: "#0f1d35",
+    border: "1px solid #3b82f6",
+    borderRadius: "7px",
+    padding: "7px 12px",
+    color: "#93c5fd",
+    fontWeight: "700",
+    fontSize: "12px",
+    cursor: "pointer"
+  };
+  const stBadge = s => s === "delivered" ? ["✓ Delivered", "#22c55e"] : s === "failed" ? ["✗ Not delivered", "#f87171"] : ["⏳ Pending", "#f59e0b"];
+  return h("div", {
+    style: {
+      marginBottom: "14px"
+    }
+  }, h("div", {
+    style: {
+      fontSize: "14px",
+      fontWeight: "700",
+      color: "#e2e8f0",
+      marginBottom: "4px"
+    }
+  }, "🚚 Driver trips — direct deliveries"), h("div", {
+    style: {
+      fontSize: "12px",
+      color: "#64748b",
+      marginBottom: "10px"
+    }
+  }, "Customers shown are the ones dispatched on the chosen date, in your delivery-sequence order. Tick the customers one vehicle will carry, choose the driver and assign. A customer always goes with one vehicle."), drivers.length === 0 && h("div", {
+    style: {
+      ...card,
+      color: "#fbbf24",
+      fontSize: "12.5px"
+    }
+  }, "No driver login yet. Create a user with the role “🚚 Driver” (Users tab), then come back here."), locs.length > 0 && h("div", {
+    style: card
+  }, h("div", {
+    style: {
+      fontSize: "11px",
+      fontWeight: "700",
+      color: "#64748b",
+      textTransform: "uppercase",
+      marginBottom: "6px"
+    }
+  }, "📍 Vehicle location (last known)"), locs.map(l => {
+    const mins = (Date.now() - (Date.parse(l.at) || 0)) / 60000;
+    return h("div", {
+      key: l.id,
+      style: {
+        fontSize: "12.5px",
+        marginBottom: "3px",
+        color: "#cbd5e1"
+      }
+    }, h("b", null, l.name || l.email), l.vehicle ? " (" + l.vehicle + ")" : "", " — ", h("span", {
+      style: {
+        color: mins <= 3 ? "#4ade80" : mins <= 30 ? "#fbbf24" : "#f87171"
+      }
+    }, drvAgo(l.at)), " · ", h("a", {
+      href: "https://www.google.com/maps/search/?api=1&query=" + l.lat + "," + l.lng,
+      target: "_blank",
+      rel: "noopener",
+      style: {
+        color: "#60a5fa"
+      }
+    }, "open on map"));
+  })), h("div", {
+    style: {
+      display: "flex",
+      gap: "8px",
+      flexWrap: "wrap",
+      alignItems: "center",
+      marginBottom: "10px"
+    }
+  }, h("input", {
+    type: "date",
+    value: date,
+    onChange: e => {
+      setDate(e.target.value);
+      setSel({});
+    },
+    style: inp
+  }), h("select", {
+    value: driver,
+    onChange: e => setDriver(e.target.value),
+    style: inp
+  }, h("option", {
+    value: ""
+  }, "— Driver —"), drivers.map(e => h("option", {
+    key: e,
+    value: e
+  }, nameOf(e)))), h("input", {
+    value: vehicle,
+    onChange: e => setVehicle(e.target.value),
+    placeholder: "Vehicle no. (optional)",
+    style: {
+      ...inp,
+      width: "160px"
+    }
+  }), h("button", {
+    onClick: () => setSel(freeIds.every(id => sel[id]) ? {} : Object.fromEntries(freeIds.map(id => [id, true]))),
+    style: btn
+  }, "Tick all free"), h("button", {
+    onClick: assign,
+    disabled: busy,
+    style: {
+      ...btn,
+      background: "#14532d",
+      borderColor: "#22c55e",
+      color: "#bbf7d0"
+    }
+  }, busy ? "Saving…" : "➕ Assign ticked (" + Object.values(sel).filter(Boolean).length + ")")), list.length === 0 && h("div", {
+    style: {
+      ...card,
+      color: "#64748b",
+      fontSize: "12.5px"
+    }
+  }, "No direct deliveries dispatched on this date yet."), list.map((g, ix) => {
+    const a = assigned[g.id];
+    const locked = a && a.stop.status !== "pending";
+    const [bt, bc] = a ? stBadge(a.stop.status) : ["Not assigned", "#475569"];
+    return h("div", {
+      key: g.id,
+      style: {
+        ...card,
+        borderColor: a ? bc + "55" : "#1e293b"
+      }
+    }, h("div", {
+      style: {
+        display: "flex",
+        gap: "10px",
+        alignItems: "flex-start"
+      }
+    }, h("input", {
+      type: "checkbox",
+      checked: !!sel[g.id],
+      disabled: locked,
+      onChange: () => pick(g.id),
+      style: {
+        marginTop: "4px",
+        width: "18px",
+        height: "18px"
+      }
+    }), h("div", {
+      style: {
+        flex: 1
+      }
+    }, h("div", {
+      style: {
+        fontWeight: "700",
+        fontSize: "13.5px",
+        color: "#f1f5f9"
+      }
+    }, ix + 1 + ". ", g.partyName, g.siteLabel ? " — " + g.siteLabel : ""), h("div", {
+      style: {
+        fontSize: "11.5px",
+        color: "#94a3b8"
+      }
+    }, [g.route, g.items.length + " item" + (g.items.length > 1 ? "s" : ""), drvVolText(g.items)].filter(Boolean).join(" · ")), a && h("div", {
+      style: {
+        fontSize: "12px",
+        marginTop: "3px"
+      }
+    }, h("span", {
+      style: {
+        color: bc,
+        fontWeight: "700"
+      }
+    }, bt), " · ", nameOf(a.trip.driverEmail), a.trip.vehicle ? " (" + a.trip.vehicle + ")" : "", a.stop.deliveredAt ? " · " + new Date(a.stop.deliveredAt).toLocaleTimeString("en-IN", {
+      hour: "2-digit",
+      minute: "2-digit"
+    }) : "", a.stop.status === "delivered" && h("span", null, " · ", h("a", {
+      onClick: () => seeProof(a.trip, a.stop),
+      style: {
+        color: "#60a5fa",
+        cursor: "pointer"
+      }
+    }, "📷 proof")), a.stop.loc && h("span", null, " · ", h("a", {
+      href: "https://www.google.com/maps/search/?api=1&query=" + a.stop.loc.lat + "," + a.stop.loc.lng,
+      target: "_blank",
+      rel: "noopener",
+      style: {
+        color: "#60a5fa"
+      }
+    }, "where")), a.stop.note && h("div", {
+      style: {
+        color: "#cbd5e1"
+      }
+    }, "Note: ", a.stop.note))), a && a.stop.status === "pending" && h("button", {
+      onClick: () => unassign(g, a),
+      style: {
+        ...btn,
+        borderColor: "#7f1d1d",
+        color: "#f87171"
+      }
+    }, "Remove")));
+  }), proofView && h("div", {
+    onClick: () => setProofView(null),
+    style: {
+      position: "fixed",
+      inset: 0,
+      background: "rgba(0,0,0,0.8)",
+      zIndex: 9999,
+      overflow: "auto",
+      padding: "20px"
+    }
+  }, h("div", {
+    onClick: e => e.stopPropagation(),
+    style: {
+      maxWidth: "520px",
+      margin: "0 auto",
+      background: "#0b1220",
+      border: "1px solid #1e293b",
+      borderRadius: "12px",
+      padding: "14px"
+    }
+  }, h("div", {
+    style: {
+      fontWeight: "700",
+      marginBottom: "6px"
+    }
+  }, proofView.s.partyName), proofView.data ? h("div", null, proofView.data.receivedBy && h("div", {
+    style: {
+      fontSize: "12.5px"
+    }
+  }, "Received by: ", proofView.data.receivedBy), (proofView.data.files || []).length > 0 ? h(FileAttachment, {
+    existingFiles: proofView.data.files,
+    readOnly: true,
+    onFilesChange: () => {}
+  }) : h("div", {
+    style: {
+      color: "#64748b",
+      fontSize: "12.5px"
+    }
+  }, "No photo was attached.")) : h("div", {
+    style: {
+      color: "#64748b",
+      fontSize: "12.5px"
+    }
+  }, "No proof record found."), h("button", {
+    onClick: () => setProofView(null),
+    style: {
+      ...btn,
+      marginTop: "10px"
+    }
+  }, "Close"))));
+}
+function DriverTripsPanel(props) {
+  const h = React.createElement;
+  const {
+    driverOn,
+    user,
+    showToast
+  } = props;
+  const setModule = async on => {
+    if (!on && !window.confirm("Switch the driver module OFF?\n\nDrivers will no longer see their deliveries and location sharing stops. Nothing is deleted.")) return;
+    try {
+      await C("settings").doc("driverModule").set({
+        enabled: on,
+        by: user.email,
+        at: new Date().toISOString()
+      });
+      showToast(on ? "Driver module is ON" : "Driver module is OFF");
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+  };
+  return h("div", null, h("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: "10px",
+      flexWrap: "wrap",
+      background: driverOn ? "#052e16" : "#1a1500",
+      border: "1px solid " + (driverOn ? "#166534" : "#92400e"),
+      borderRadius: "10px",
+      padding: "8px 12px",
+      marginBottom: "10px"
+    }
+  }, h("div", {
+    style: {
+      flex: 1,
+      fontSize: "12.5px",
+      color: driverOn ? "#bbf7d0" : "#fde68a"
+    }
+  }, driverOn ? "Driver module is ON — only admin and driver logins can see it." : "Driver module is OFF — nobody can see it. Switch it on when you are ready to use it."), h("button", {
+    onClick: () => setModule(!driverOn),
+    style: {
+      background: driverOn ? "#7f1d1d" : "#16a34a",
+      color: "#fff",
+      border: "none",
+      borderRadius: "7px",
+      padding: "7px 14px",
+      fontWeight: "700",
+      fontSize: "12px",
+      cursor: "pointer"
+    }
+  }, driverOn ? "Switch OFF" : "Switch ON")), driverOn && h(DriverTripsInner, props));
+}
+function DriverTripView({
+  user,
+  showToast,
+  allProfiles
+}) {
+  const h = React.createElement;
+  const [trips, setTrips] = useState([]);
+  const [pins, setPins] = useState({});
+  const [activeDate, setActiveDate] = useState(drvToday());
+  const [openId, setOpenId] = useState(null);
+  const [form, setForm] = useState({
+    files: [],
+    receivedBy: "",
+    note: ""
+  });
+  const [saving, setSaving] = useState(false);
+  const [tracking, setTracking] = useState(false);
+  const [trackMsg, setTrackMsg] = useState("");
+  const watchRef = useRef(null);
+  const lockRef = useRef(null);
+  const lastSent = useRef(0);
+  const lastPos = useRef(null);
+  const myName = (allProfiles || {})[user.email]?.displayName || String(user.email || "").split("@")[0];
+  const from = new Date(Date.now() - 3 * 86400000).toLocaleDateString("en-CA", {
+    timeZone: "Asia/Kolkata"
+  });
+  useEffect(() => C("delivery_trips").where("date", ">=", from).onSnapshot(s => setTrips(s.docs.map(d => ({
+    id: d.id,
+    ...d.data()
+  })).filter(t => String(t.driverEmail || "").toLowerCase() === String(user.email || "").toLowerCase()).sort((a, b) => (a.date || "").localeCompare(b.date || ""))), e => showToast("Could not read your trips: " + e.message, "error")), []);
+  useEffect(() => C("settings").doc("customerPins").onSnapshot(d => setPins(d.exists ? d.data().map || {} : {}), () => {}), []);
+  const trip = trips.find(t => t.date === activeDate) || null;
+  const dates = [...new Set([drvToday(), ...trips.filter(t => (t.stops || []).some(s => s.status === "pending")).map(t => t.date)])].sort();
+  const stops = trip ? [...(trip.stops || [])].sort((a, b) => (a.seq || 0) - (b.seq || 0)) : [];
+  const nextId = (stops.find(s => s.status === "pending") || {}).id;
+  const done = stops.filter(s => s.status !== "pending").length;
+  // ── live location ──
+  const sendPos = (p, force) => {
+    const now = Date.now();
+    if (!force && now - lastSent.current < 25000) return;
+    lastSent.current = now;
+    C("vehicle_locations").doc(drvKey(user.email)).set({
+      email: user.email,
+      name: myName,
+      vehicle: trip && trip.vehicle || "",
+      tripId: trip ? trip.id : "",
+      lat: p.coords.latitude,
+      lng: p.coords.longitude,
+      acc: Math.round(p.coords.accuracy || 0),
+      speed: p.coords.speed != null ? Math.round(p.coords.speed * 3.6) : null,
+      at: new Date().toISOString()
+    }).catch(() => {});
+  };
+  const startTracking = async () => {
+    if (!navigator.geolocation) {
+      setTrackMsg("This phone/browser cannot share location.");
+      return;
+    }
+    if (watchRef.current != null) return;
+    setTrackMsg("Asking for location permission…");
+    watchRef.current = navigator.geolocation.watchPosition(p => {
+      lastPos.current = p;
+      setTracking(true);
+      setTrackMsg("");
+      sendPos(p, false);
+    }, err => {
+      setTracking(false);
+      watchRef.current = null;
+      setTrackMsg(err.code === 1 ? "Location is blocked. Allow location for this app in the phone/browser settings, then press Start again." : "Could not get location (" + err.message + ").");
+    }, {
+      enableHighAccuracy: true,
+      maximumAge: 10000,
+      timeout: 30000
+    });
+    try {
+      if (navigator.wakeLock) lockRef.current = await navigator.wakeLock.request("screen");
+    } catch (e) {}
+    try {
+      localStorage.setItem("gcc_drv_track", "1");
+    } catch (e) {}
+  };
+  const stopTracking = () => {
+    if (watchRef.current != null) navigator.geolocation.clearWatch(watchRef.current);
+    watchRef.current = null;
+    try {
+      lockRef.current && lockRef.current.release();
+    } catch (e) {}
+    lockRef.current = null;
+    setTracking(false);
+    try {
+      localStorage.removeItem("gcc_drv_track");
+    } catch (e) {}
+    C("vehicle_locations").doc(drvKey(user.email)).set({
+      email: user.email,
+      name: myName,
+      lat: lastPos.current ? lastPos.current.coords.latitude : null,
+      lng: lastPos.current ? lastPos.current.coords.longitude : null,
+      at: new Date().toISOString(),
+      stopped: true
+    }).catch(() => {});
+  };
+  useEffect(() => {
+    let resume = false;
+    try {
+      resume = localStorage.getItem("gcc_drv_track") === "1";
+    } catch (e) {}
+    if (resume) startTracking();
+    // the screen lock is released when the app goes to the background — take it again on return
+    const vis = async () => {
+      if (document.visibilityState === "visible" && watchRef.current != null && navigator.wakeLock) {
+        try {
+          lockRef.current = await navigator.wakeLock.request("screen");
+        } catch (e) {}
+      }
+    };
+    document.addEventListener("visibilitychange", vis);
+    return () => {
+      document.removeEventListener("visibilitychange", vis);
+      if (watchRef.current != null) navigator.geolocation.clearWatch(watchRef.current);
+      watchRef.current = null;
+      try {
+        lockRef.current && lockRef.current.release();
+      } catch (e) {}
+    };
+  }, []);
+  const getPos = () => new Promise(res => {
+    if (!navigator.geolocation) return res(null);
+    navigator.geolocation.getCurrentPosition(p => res(p), () => res(lastPos.current), {
+      enableHighAccuracy: true,
+      timeout: 12000,
+      maximumAge: 20000
+    });
+  });
+  const writeStop = async (s, patch) => {
+    const ref = C("delivery_trips").doc(trip.id);
+    const d = await ref.get();
+    const cur = d.exists ? d.data().stops || [] : [];
+    await ref.update({
+      stops: san(cur.map(x => x.id === s.id ? {
+        ...x,
+        ...patch
+      } : x)),
+      updatedAt: new Date().toISOString()
+    });
+  };
+  const confirmStop = async (s, ok) => {
+    if (!ok && !form.note.trim()) {
+      showToast("Write the reason it was not delivered", "error");
+      return;
+    }
+    setSaving(true);
+    try {
+      const p = await getPos();
+      const loc = p ? {
+        lat: p.coords.latitude,
+        lng: p.coords.longitude,
+        acc: Math.round(p.coords.accuracy || 0)
+      } : null;
+      if (p) sendPos(p, true);
+      if ((form.files || []).length || form.receivedBy.trim()) {
+        await C("delivery_proofs").doc(trip.id + "__" + drvKey(s.id)).set(san({
+          tripId: trip.id,
+          stopId: s.id,
+          date: trip.date,
+          partyName: s.partyName,
+          files: form.files || [],
+          receivedBy: form.receivedBy.trim(),
+          by: user.email,
+          at: new Date().toISOString()
+        }));
+      }
+      await writeStop(s, {
+        status: ok ? "delivered" : "failed",
+        deliveredAt: new Date().toISOString(),
+        loc,
+        photos: (form.files || []).length,
+        receivedBy: form.receivedBy.trim(),
+        note: form.note.trim()
+      });
+      showToast(ok ? "Marked delivered ✓" : "Saved as not delivered");
+      setOpenId(null);
+      setForm({
+        files: [],
+        receivedBy: "",
+        note: ""
+      });
+    } catch (e) {
+      showToast("Could not save: " + e.message, "error");
+    }
+    setSaving(false);
+  };
+  const reopen = async s => {
+    try {
+      await writeStop(s, {
+        status: "pending",
+        deliveredAt: null,
+        loc: null
+      });
+    } catch (e) {
+      showToast("Error: " + e.message, "error");
+    }
+  };
+  const btn = {
+    border: "none",
+    borderRadius: "10px",
+    padding: "11px 14px",
+    fontWeight: "700",
+    fontSize: "14px",
+    cursor: "pointer"
+  };
+  const inp = {
+    width: "100%",
+    boxSizing: "border-box",
+    background: "#060d1a",
+    border: "1px solid #1e293b",
+    borderRadius: "8px",
+    padding: "9px 10px",
+    color: "#e2e8f0",
+    fontSize: "14px",
+    marginBottom: "8px"
+  };
+  return h("div", {
+    style: {
+      maxWidth: "640px",
+      margin: "0 auto"
+    }
+  }, h("div", {
+    style: {
+      background: tracking ? "#052e16" : "#1a1500",
+      border: "1px solid " + (tracking ? "#166534" : "#92400e"),
+      borderRadius: "12px",
+      padding: "10px 12px",
+      marginBottom: "12px"
+    }
+  }, h("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: "10px",
+      flexWrap: "wrap"
+    }
+  }, h("div", {
+    style: {
+      flex: 1,
+      fontSize: "13px",
+      color: tracking ? "#bbf7d0" : "#fde68a"
+    }
+  }, tracking ? "📍 Sharing vehicle location. Keep this app open and the phone charging." : "📍 Location sharing is OFF"), tracking ? h("button", {
+    onClick: stopTracking,
+    style: {
+      ...btn,
+      background: "#7f1d1d",
+      color: "#fecaca",
+      padding: "8px 12px"
+    }
+  }, "Stop") : h("button", {
+    onClick: startTracking,
+    style: {
+      ...btn,
+      background: "#16a34a",
+      color: "#fff",
+      padding: "8px 12px"
+    }
+  }, "▶ Start trip")), trackMsg && h("div", {
+    style: {
+      fontSize: "12px",
+      color: "#fbbf24",
+      marginTop: "5px"
+    }
+  }, trackMsg)), dates.length > 1 && h("div", {
+    style: {
+      display: "flex",
+      gap: "6px",
+      marginBottom: "10px",
+      flexWrap: "wrap"
+    }
+  }, dates.map(d => h("button", {
+    key: d,
+    onClick: () => setActiveDate(d),
+    style: {
+      ...btn,
+      padding: "6px 12px",
+      fontSize: "12px",
+      background: d === activeDate ? "#1e3a5f" : "#0b1220",
+      color: "#e2e8f0",
+      border: "1px solid #1e293b"
+    }
+  }, d === drvToday() ? "Today" : d))), !trip || !stops.length ? h("div", {
+    style: {
+      textAlign: "center",
+      color: "#64748b",
+      padding: "40px 10px",
+      fontSize: "14px"
+    }
+  }, "No deliveries assigned to you for ", activeDate === drvToday() ? "today" : activeDate, " yet.") : h("div", null, h("div", {
+    style: {
+      fontSize: "13px",
+      color: "#94a3b8",
+      marginBottom: "8px"
+    }
+  }, trip.vehicle ? "🚚 " + trip.vehicle + " · " : "", done, " of ", stops.length, " done"), stops.map((s, ix) => {
+    const isNext = s.id === nextId;
+    const open = openId === s.id;
+    const col = s.status === "delivered" ? "#22c55e" : s.status === "failed" ? "#f87171" : isNext ? "#3b82f6" : "#1e293b";
+    return h("div", {
+      key: s.id,
+      style: {
+        background: s.status === "pending" ? "#0b1220" : "#07130d",
+        border: "2px solid " + col,
+        borderRadius: "12px",
+        padding: "12px",
+        marginBottom: "10px",
+        opacity: s.status === "pending" ? 1 : 0.85
+      }
+    }, h("div", {
+      style: {
+        display: "flex",
+        gap: "10px",
+        alignItems: "center"
+      }
+    }, h("div", {
+      style: {
+        width: "30px",
+        height: "30px",
+        borderRadius: "50%",
+        background: col,
+        color: "#fff",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        fontWeight: "800",
+        flexShrink: 0
+      }
+    }, s.status === "delivered" ? "✓" : s.status === "failed" ? "✗" : ix + 1), h("div", {
+      style: {
+        flex: 1
+      }
+    }, isNext && h("div", {
+      style: {
+        fontSize: "10.5px",
+        fontWeight: "800",
+        color: "#60a5fa",
+        letterSpacing: "0.08em"
+      }
+    }, "NEXT STOP"), h("div", {
+      style: {
+        fontWeight: "700",
+        fontSize: "15px",
+        color: "#f1f5f9"
+      }
+    }, s.partyName), (s.siteLabel || s.route) && h("div", {
+      style: {
+        fontSize: "12px",
+        color: "#94a3b8"
+      }
+    }, [s.siteLabel, s.route].filter(Boolean).join(" · ")))), h("div", {
+      style: {
+        marginTop: "8px",
+        fontSize: "13px",
+        color: "#cbd5e1"
+      }
+    }, (s.items || []).map((i, k) => h("div", {
+      key: k
+    }, "• ", i.name, " — ", h("b", null, i.qty), i.vol ? " (" + Math.round(i.vol.vol * 100) / 100 + " " + i.vol.unit + ")" : ""))), drvVolText(s.items) && h("div", {
+      style: {
+        fontSize: "12px",
+        color: "#64748b",
+        marginTop: "3px"
+      }
+    }, "Total ", drvVolText(s.items)), s.status !== "pending" && h("div", {
+      style: {
+        fontSize: "12px",
+        marginTop: "6px",
+        color: s.status === "delivered" ? "#4ade80" : "#fca5a5"
+      }
+    }, s.status === "delivered" ? "Delivered" : "Not delivered", " at ", s.deliveredAt ? new Date(s.deliveredAt).toLocaleTimeString("en-IN", {
+      hour: "2-digit",
+      minute: "2-digit"
+    }) : "", s.note ? " — " + s.note : "", " · ", h("a", {
+      onClick: () => reopen(s),
+      style: {
+        color: "#60a5fa",
+        cursor: "pointer"
+      }
+    }, "undo")), s.status === "pending" && h("div", {
+      style: {
+        display: "flex",
+        gap: "8px",
+        marginTop: "10px",
+        flexWrap: "wrap"
+      }
+    }, h("a", {
+      href: drvMapUrl(s, pins),
+      target: "_blank",
+      rel: "noopener",
+      style: {
+        ...btn,
+        background: "#1e3a5f",
+        color: "#bfdbfe",
+        textDecoration: "none",
+        flex: "1 1 120px",
+        textAlign: "center"
+      }
+    }, "🧭 Navigate"), h("button", {
+      onClick: () => {
+        setOpenId(open ? null : s.id);
+        setForm({
+          files: [],
+          receivedBy: "",
+          note: ""
+        });
+      },
+      style: {
+        ...btn,
+        background: "#16a34a",
+        color: "#fff",
+        flex: "1 1 120px"
+      }
+    }, open ? "Cancel" : "✓ Delivered")), open && s.status === "pending" && h("div", {
+      style: {
+        marginTop: "10px",
+        borderTop: "1px solid #1e293b",
+        paddingTop: "10px"
+      }
+    }, h("div", {
+      style: {
+        fontSize: "12px",
+        color: "#94a3b8",
+        marginBottom: "4px"
+      }
+    }, "📷 Photo of the material handed to the customer"), h(FileAttachment, {
+      folder: "delivery/" + trip.id,
+      existingFiles: form.files,
+      maxFiles: 2,
+      onFilesChange: f => setForm(x => ({
+        ...x,
+        files: f
+      }))
+    }), h("input", {
+      value: form.receivedBy,
+      onChange: e => setForm({
+        ...form,
+        receivedBy: e.target.value
+      }),
+      placeholder: "Received by (name) — optional",
+      style: {
+        ...inp,
+        marginTop: "8px"
+      }
+    }), h("input", {
+      value: form.note,
+      onChange: e => setForm({
+        ...form,
+        note: e.target.value
+      }),
+      placeholder: "Note (needed only if not delivered)",
+      style: inp
+    }), h("div", {
+      style: {
+        display: "flex",
+        gap: "8px"
+      }
+    }, h("button", {
+      onClick: () => confirmStop(s, true),
+      disabled: saving,
+      style: {
+        ...btn,
+        background: "#16a34a",
+        color: "#fff",
+        flex: 2
+      }
+    }, saving ? "Saving…" : "✓ Confirm delivered"), h("button", {
+      onClick: () => confirmStop(s, false),
+      disabled: saving,
+      style: {
+        ...btn,
+        background: "#7f1d1d",
+        color: "#fecaca",
+        flex: 1
+      }
+    }, "✗ Not delivered"))));
+  })));
+}
 function SalesmanOrdersView({
   user,
   allProfiles
@@ -22389,7 +23382,8 @@ function OrdersTab({
   isAdmin,
   hp,
   allRoles,
-  allProfiles
+  allProfiles,
+  driverOn
 }) {
   const canImport = isAdmin || roles.includes("issuer") || roles.includes("ho") || hp("orders_import");
   const canDispatch = isAdmin || roles.includes("issuer") || hp("orders_dispatch"); // HO excluded
@@ -25641,7 +26635,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 30Dec-C")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 30Dec-D")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -25756,7 +26750,19 @@ function OrdersTab({
       fontSize: "12px",
       cursor: "pointer"
     }
-  }, "💼 Salesmen"))), subTab !== "setup" && subTab !== "salesmen" && /*#__PURE__*/React.createElement("div", {
+  }, "💼 Salesmen"), isAdmin && /*#__PURE__*/React.createElement("button", {
+    onClick: () => setSubTab(t => t === "drivers" ? "pending" : "drivers"),
+    style: {
+      background: "#042f2e",
+      border: "1px solid #14b8a6",
+      borderRadius: "7px",
+      padding: "6px 12px",
+      color: "#5eead4",
+      fontWeight: "700",
+      fontSize: "12px",
+      cursor: "pointer"
+    }
+  }, "🚚 Driver trips", driverOn ? "" : " (off)"))), subTab !== "setup" && subTab !== "salesmen" && subTab !== "drivers" && /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: "5px",
@@ -26763,7 +27769,14 @@ function OrdersTab({
     allRoles: allRoles || {},
     user: user,
     showToast: showToast
-  }), subTab !== "setup" && subTab !== "salesmen" && /*#__PURE__*/React.createElement("div", {
+  }), subTab === "drivers" && isAdmin && /*#__PURE__*/React.createElement(DriverTripsPanel, {
+    driverOn: !!driverOn,
+    groups: [...todayDispatchedAll, ...dispatched48h].sort(seqSortFn),
+    allProfiles: allProfiles || {},
+    allRoles: allRoles || {},
+    user: user,
+    showToast: showToast
+  }), subTab !== "setup" && subTab !== "salesmen" && subTab !== "drivers" && /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: "8px",
@@ -44694,7 +45707,10 @@ function MainApp({
   }, []);
   const canQC = isAdmin || roles.includes("qc") || hp("batches_qc");
   const canIssuer = isAdmin || roles.includes("issuer") || hp("batches_issue");
-  const [tab, setTab] = useState(CAN_SEE.dashboard.some(r => (roles.length ? roles : [role]).includes(r)) ? "dashboard" : "complaints");
+  const [tab, setTab] = useState((roles || []).includes("driver") && !(roles || []).some(r => r !== "driver") ? "driver" : CAN_SEE.dashboard.some(r => (roles.length ? roles : [role]).includes(r)) ? "dashboard" : "complaints");
+  // Driver module on/off switch (admin sets it in Orders → Driver trips). Off = nobody sees any driver screen.
+  const [driverOn, setDriverOn] = useState(false);
+  useEffect(() => C("settings").doc("driverModule").onSnapshot(d => setDriverOn(!!(d.exists && d.data().enabled)), () => setDriverOn(false)), []);
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [pendingMainTab, setPendingMainTab] = useState(null);
   const trySetTab = key => {
@@ -45494,7 +46510,11 @@ function MainApp({
     const q = rmSearch.toLowerCase();
     return ms && (!q || r.materialName?.toLowerCase().includes(q) || r.vendorName?.toLowerCase().includes(q) || r.companyPartNo?.toLowerCase().includes(q));
   });
+  const isDriverOnly = roles.includes("driver") && !roles.some(r => r !== "driver");
   const tabs = [{
+    key: "driver",
+    label: "🚚 My Deliveries"
+  }, {
     key: "dashboard",
     label: t("dashboard")
   }, {
@@ -45522,6 +46542,8 @@ function MainApp({
     key: "settings",
     label: t("settings")
   }].filter(t => {
+    if (t.key === "driver") return driverOn && roles.includes("driver");
+    if (isDriverOnly) return false;
     if (isAdmin) return true;
     const permMap = {
       dashboard: true,
@@ -46694,7 +47716,18 @@ function MainApp({
     showToast: showToast,
     allRoles: allRoles,
     allProfiles: allProfiles
-  }), tab === "orders" && /*#__PURE__*/React.createElement(ErrorBoundary, null, isAdmin || roles.includes("issuer") || roles.includes("ho") || roles.includes("store") || hp("orders_view") || hp("orders_dispatch") || hp("orders_import") ? /*#__PURE__*/React.createElement(OrdersTab, {
+  }), tab === "driver" && /*#__PURE__*/React.createElement(ErrorBoundary, null, driverOn && roles.includes("driver") ? /*#__PURE__*/React.createElement(DriverTripView, {
+    user: user,
+    showToast: showToast,
+    allProfiles: allProfiles
+  }) : /*#__PURE__*/React.createElement("div", {
+    style: {
+      textAlign: "center",
+      color: "#64748b",
+      padding: "60px 16px",
+      fontSize: "14px"
+    }
+  }, "The delivery module is switched off right now. Please ask the admin.")), tab === "orders" && /*#__PURE__*/React.createElement(ErrorBoundary, null, isAdmin || roles.includes("issuer") || roles.includes("ho") || roles.includes("store") || hp("orders_view") || hp("orders_dispatch") || hp("orders_import") ? /*#__PURE__*/React.createElement(OrdersTab, {
     role: role,
     roles: roles,
     user: user,
@@ -46702,7 +47735,8 @@ function MainApp({
     isAdmin: isAdmin,
     hp: hp,
     allRoles: allRoles,
-    allProfiles: allProfiles
+    allProfiles: allProfiles,
+    driverOn: driverOn
   }) : /*#__PURE__*/React.createElement(SalesmanOrdersView, {
     user: user,
     allProfiles: allProfiles
