@@ -25641,7 +25641,7 @@ function OrdersTab({
       fontFamily: "monospace"
     },
     title: "Diagnostic: total orders the app is holding in memory"
-  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 30Dec-B")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
+  }, orders.length, " orders loaded (open + recent)", window.__ordersLoadMs ? " in " + (window.__ordersLoadMs / 1000).toFixed(1) + "s" : "", " · build 30Dec-C")), verifyResult && /*#__PURE__*/React.createElement(VerifyTallyModal, {
     result: verifyResult,
     onClose: () => setVerifyResult(null)
   }), /*#__PURE__*/React.createElement("div", {
@@ -32424,6 +32424,7 @@ const autoAddNewProducts = async (names, userEmail) => {
 // by an order upload (or by hand) shows up in every drop-down at once ──
 const __prodCat = {
   names: [],
+  info: {},
   subs: new Set(),
   started: false
 };
@@ -32437,6 +32438,17 @@ function useProductCatalogue(active = true) {
       __prodCat.started = true;
       C("fg_products").onSnapshot(sn => {
         __prodCat.names = [...new Set(sn.docs.map(d => String(d.data().name || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+        const inf = {};
+        sn.docs.forEach(d => {
+          const x = d.data(),
+            k = String(x.name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+          if (k) inf[k] = {
+            size: parseFloat(x.size) || 0,
+            unit: String(x.unit || "").toLowerCase(),
+            tpc: parseInt(x.tinsPerCarton) || 0
+          };
+        });
+        __prodCat.info = inf;
         __prodCat.subs.forEach(f => f(__prodCat.names));
       }, () => {
         __prodCat.started = false;
@@ -32591,7 +32603,7 @@ function IncidentTab({
   const [newType, setNewType] = useState("");
   const [custNames, setCustNames] = useState([]);
   const [custLoaded, setCustLoaded] = useState(false);
-  const prodNames = useProductCatalogue(!!form);
+  const prodNames = useProductCatalogue(true); // always on: the summary needs pack sizes too
   const [addingType, setAddingType] = useState(false);
   const [formNewType, setFormNewType] = useState("");
   // customer names already in the system (from orders) — loaded once, only when the form is first opened
@@ -32658,7 +32670,80 @@ function IncidentTab({
     qty: i.qty || "",
     unit: i.unit || ""
   }] : [];
+  // Convert one product line to litres / kg using the pack size (catalogue, else read from the name).
+  // Cartons use tins-per-carton from the catalogue. Whatever cannot be converted is counted as "unknown".
+  const toLK = p => {
+    const q = parseFloat(p.qty) || 0;
+    const out = {
+      l: 0,
+      kg: 0,
+      tins: 0,
+      unk: 0
+    };
+    if (!q) return out;
+    const u = String(p.unit || "").toLowerCase();
+    if (u === "l") {
+      out.l = q;
+      return out;
+    }
+    if (u === "kg") {
+      out.kg = q;
+      return out;
+    }
+    const inf = __prodCat.info[nrm(p.name)];
+    let pk = null;
+    if (inf && inf.size > 0) {
+      const iu = inf.unit;
+      pk = iu === "ml" ? {
+        l: inf.size / 1000
+      } : iu === "g" || iu === "gm" ? {
+        kg: inf.size / 1000
+      } : iu === "kg" ? {
+        kg: inf.size
+      } : {
+        l: inf.size
+      };
+    }
+    if (!pk) pk = smPack(p.name);
+    let tins = q;
+    if (u === "cartons") {
+      if (inf && inf.tpc > 0) tins = q * inf.tpc;else tins = 0;
+    }
+    if (!pk || !tins) {
+      out.unk = u === "cartons" ? q : q;
+      out.unkUnit = u === "cartons" ? "cartons" : "tins";
+      return out;
+    }
+    out.tins = tins;
+    out.l = (pk.l || 0) * tins;
+    out.kg = (pk.kg || 0) * tins;
+    return out;
+  };
   const qtyStr = i => linesOf(i).map(p => [p.name, p.qty ? p.qty + " " + (p.unit || "") : ""].filter(Boolean).join(" ")).join(" + ");
+  const r2 = n => Math.round(n * 100) / 100;
+  const lkText = t => {
+    const parts = [];
+    if (t.l > 0) parts.push(r2(t.l) + " L");
+    if (t.kg > 0) parts.push(r2(t.kg) + " kg");
+    if (t.tins > 0) parts.push("(" + r2(t.tins) + " tins)");
+    if (t.unk > 0) parts.push("+ " + r2(t.unk) + " " + (t.unkUnit || "tins") + " — pack size not known");
+    return parts.join(" · ") || "—";
+  };
+  const lkOf = i => linesOf(i).reduce((a, p) => {
+    const x = toLK(p);
+    return {
+      l: a.l + x.l,
+      kg: a.kg + x.kg,
+      tins: a.tins + x.tins,
+      unk: a.unk + x.unk,
+      unkUnit: x.unk > 0 ? x.unkUnit : a.unkUnit
+    };
+  }, {
+    l: 0,
+    kg: 0,
+    tins: 0,
+    unk: 0
+  });
   const card = {
     background: "#0b1220",
     border: "1px solid #1e293b",
@@ -32820,25 +32905,32 @@ function IncidentTab({
       responsible: 0,
       involved: 0,
       notfault: 0,
-      qty: {},
+      lk: {
+        l: 0,
+        kg: 0,
+        tins: 0,
+        unk: 0
+      },
       types: {}
     };
     s[e.role] = (s[e.role] || 0) + 1;
     if (e.role === "responsible") {
       s.types[i.type] = (s.types[i.type] || 0) + 1;
-      linesOf(i).forEach(p => {
-        const q = parseFloat(p.qty);
-        if (q) s.qty[p.unit || ""] = (s.qty[p.unit || ""] || 0) + q;
-      });
+      const x = lkOf(i);
+      s.lk.l += x.l;
+      s.lk.kg += x.kg;
+      s.lk.tins += x.tins;
+      s.lk.unk += x.unk;
+      if (x.unk > 0) s.lk.unkUnit = x.unkUnit;
     }
   }));
   const sumRows = Object.values(sum).sort((a, b) => b.responsible - a.responsible || b.involved - a.involved || a.name.localeCompare(b.name));
-  const qtyObj = o => Object.keys(o).length ? Object.entries(o).map(([u, v]) => Math.round(v * 100) / 100 + " " + u).join(" · ") : "—";
-  const exportLog = () => dl("Incident_reports_FY" + fyLabel(fy) + ".csv", [["Date", "Type", "Customer", "Invoice", "Place", "Products (qty)", "Responsible", "Involved", "Not at fault", "What happened", "Action taken", "Added by"]].concat(shown.map(i => {
+  const qtyObj = lkText;
+  const exportLog = () => dl("Incident_reports_FY" + fyLabel(fy) + ".csv", [["Date", "Type", "Customer", "Invoice", "Place", "Products (qty)", "Total (L / kg)", "Responsible", "Involved", "Not at fault", "What happened", "Action taken", "Added by"]].concat(shown.map(i => {
     const by = k => (i.employees || []).filter(e => e.role === k).map(e => e.name).join("; ");
-    return [i.date, i.type, i.customerName, i.invoiceNo, i.place, qtyStr(i), by("responsible"), by("involved"), by("notfault"), i.description, i.action, i.addedBy];
+    return [i.date, i.type, i.customerName, i.invoiceNo, i.place, qtyStr(i), lkText(lkOf(i)), by("responsible"), by("involved"), by("notfault"), i.description, i.action, i.addedBy];
   })));
-  const exportSum = () => dl("Incident_summary_by_employee_FY" + fyLabel(fy) + ".csv", [["Employee", "Responsible", "Involved", "Not at fault", "Quantity lost (as responsible)", "Types (as responsible)"]].concat(sumRows.map(s => [s.name, s.responsible, s.involved, s.notfault, qtyObj(s.qty), Object.entries(s.types).map(([t, n]) => t + " x" + n).join("; ")])));
+  const exportSum = () => dl("Incident_summary_by_employee_FY" + fyLabel(fy) + ".csv", [["Employee", "Responsible", "Involved", "Not at fault", "Quantity lost (as responsible)", "Types (as responsible)"]].concat(sumRows.map(s => [s.name, s.responsible, s.involved, s.notfault, qtyObj(s.lk), Object.entries(s.types).map(([t, n]) => t + " x" + n).join("; ")])));
   const tabBtn = (k, label) => h("button", {
     key: k,
     onClick: () => setView(k),
@@ -33278,7 +33370,7 @@ function IncidentTab({
         color: "#94a3b8",
         margin: "3px 0 6px"
       }
-    }, [i.customerName, qtyStr(i), i.invoiceNo && "Inv " + i.invoiceNo].filter(Boolean).join(" · ")), h("div", null, (i.employees || []).map((e, x) => chip(e, x, false)))), open && h("div", {
+    }, [i.customerName, qtyStr(i) + (lkOf(i).tins > 0 || lkOf(i).unk > 0 ? " = " + lkText(lkOf(i)) : ""), i.invoiceNo && "Inv " + i.invoiceNo].filter(Boolean).join(" · ")), h("div", null, (i.employees || []).map((e, x) => chip(e, x, false)))), open && h("div", {
       style: {
         marginTop: "8px",
         borderTop: "1px solid #1e293b",
@@ -33399,7 +33491,7 @@ function IncidentTab({
       padding: "7px 8px",
       color: "#cbd5e1"
     }
-  }, qtyObj(s.qty)), h("td", {
+  }, qtyObj(s.lk)), h("td", {
     style: {
       padding: "7px 8px",
       color: "#94a3b8",
